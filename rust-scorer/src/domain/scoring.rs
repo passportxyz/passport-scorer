@@ -1175,7 +1175,7 @@ mod linked_wallet_privacy_tests {
         assert_eq!(c_score, Decimal::from(0));
         assert_eq!(c_evidence["rawScore"], json!("0.00000"));
         assert_eq!(m_score, Decimal::from(0));
-        assert_eq!(m_evidence, json!({"type": "ThresholdScoreCheck", "success": false, "rawScore": "0", "threshold": c_evidence["threshold"]}));
+        assert_eq!(m_evidence, json!({"type": "ThresholdScoreCheck", "success": false, "rawScore": "0", "threshold": c_evidence["threshold"], "linkedWallet": true}));
         assert_eq!(m_stamps, json!({}));
         // Identical timestamps would pair the wallets for any caller.
         assert_ne!(m_ts, c_ts, "linked wallet carries its own timestamp, not the canonical's");
