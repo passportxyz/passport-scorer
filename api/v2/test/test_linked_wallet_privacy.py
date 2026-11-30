@@ -154,9 +154,10 @@ class TestLinkedWalletPrivacy(TransactionTestCase):
         self.assertFalse(body["passing_score"])
         self.assertFalse(body["stamps"])
 
-    # A linked wallet's fail_reason must be the one a solo wallet with no Stamps
-    # gets, and /history must agree with the live response (passport-scorer#979).
-    def test_linked_wallet_fail_reason_looks_like_a_solo_wallet(self, *_):
+    # A linked wallet's fail_reason says only that it is linked (#978), and
+    # /history agrees with the live response. Which wallet it is linked to stays
+    # hidden (test_linked_wallet_hides_the_group).
+    def test_linked_wallet_fail_reason_is_linked_wallet(self, *_):
         self.get_score(W)  # W becomes canonical
         live = self.get_score(A).json()
 
@@ -166,10 +167,10 @@ class TestLinkedWalletPrivacy(TransactionTestCase):
             HTTP_AUTHORIZATION=f"Token {self.history_secret}",
         ).json()
 
-        solo_fail_reason = get_fail_reason(False, None, {})
-        self.assertEqual(solo_fail_reason, "no_valid_stamps")
-        self.assertEqual(live["fail_reason"], solo_fail_reason)
-        self.assertEqual(history["fail_reason"], solo_fail_reason)
+        self.assertEqual(live["fail_reason"], "linked_wallet")
+        self.assertEqual(history["fail_reason"], "linked_wallet")
+        # A solo wallet with no Stamps is unchanged.
+        self.assertEqual(get_fail_reason(False, None, {}), "no_valid_stamps")
 
     # Identical timestamps on two wallets pair them for any caller, so a linked
     # wallet carries its own scoring time and, like any wallet with no valid

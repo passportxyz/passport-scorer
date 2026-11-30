@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use crate::models::{
     ScoringResult, StampData, V2ScoreResponse,
 };
-use crate::models::v2_api::{LinkedScoreResponse, V2StampScoreResponse, format_decimal_5};
+use crate::models::v2_api::{LinkedScoreResponse, V2StampScoreResponse, format_decimal_5, get_fail_reason};
 use crate::models::django::{DjangoScoreFields, DjangoStampScore};
 use crate::db::DatabaseError;
 use crate::db::queries;
@@ -780,6 +780,7 @@ async fn score_wallet_group(
             expiration_timestamp: exp_ts,
             threshold: threshold_str,
             error: None,
+            fail_reason: get_fail_reason(is_passing, None, &merged_stamps, false),
             stamps: merged_stamps,
             points_data: None,
             possible_points_data: None,
@@ -798,6 +799,8 @@ async fn score_wallet_group(
             expiration_timestamp: None,
             threshold: threshold_str.clone(),
             error: None,
+            // Says only that the wallet is linked (#978), as its stored row does.
+            fail_reason: get_fail_reason(false, None, &HashMap::new(), true),
             stamps: HashMap::new(),
             points_data: None,
             possible_points_data: None,
@@ -908,6 +911,8 @@ fn hidden_member_score_fields(
             "success": false,
             "rawScore": "0",
             "threshold": threshold,
+            // Gives the row fail_reason linked_wallet in Python's /history.
+            "linkedWallet": true,
         }),
         stamp_scores: serde_json::json!({}),
         stamps: HashMap::new(),
@@ -1014,6 +1019,7 @@ mod linked_wallet_privacy_tests {
             expiration_timestamp: None,
             threshold: "20.00000".to_string(),
             error: None,
+            fail_reason: None,
             stamps: stamps.iter().map(|(provider, score, dedup)| (provider.to_string(), V2StampScoreResponse {
                 score: score.to_string(),
                 dedup: *dedup,
@@ -1063,7 +1069,9 @@ mod linked_wallet_privacy_tests {
         let scored_at = now + chrono::Duration::milliseconds(40);
         let member = hidden_member_score_fields(&canonical, scored_at);
         assert_eq!(member.score, Decimal::from(0));
-        assert_eq!(member.evidence, json!({"type": "ThresholdScoreCheck", "success": false, "rawScore": "0", "threshold": "20.00000"}));
+        // linkedWallet is what gives the row fail_reason linked_wallet (#978),
+        // here and in Python's /history.
+        assert_eq!(member.evidence, json!({"type": "ThresholdScoreCheck", "success": false, "rawScore": "0", "threshold": "20.00000", "linkedWallet": true}));
         assert_eq!(member.stamp_scores, json!({}));
         assert!(member.stamps.is_empty());
         assert_eq!(member.last_score_timestamp, scored_at);

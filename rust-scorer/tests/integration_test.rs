@@ -161,6 +161,7 @@ mod tests {
             last_score_timestamp: Some("2025-01-01T00:00:00Z".to_string()),
             expiration_timestamp: Some("2025-12-31T23:59:59Z".to_string()),
             error: None,
+            fail_reason: None,
             stamps: HashMap::new(),
             points_data: None,
             possible_points_data: None,

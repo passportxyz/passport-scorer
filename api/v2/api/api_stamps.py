@@ -343,6 +343,8 @@ async def _save_hidden_member_score(score: Score, canonical_score: Score) -> Non
         "success": False,
         "rawScore": "0",
         "threshold": threshold,
+        # Gives the row fail_reason linked_wallet, live and in /history (#978).
+        "linkedWallet": True,
     }
     score.stamps = {}
     score.stamp_scores = {}
@@ -419,7 +421,9 @@ def format_v2_score_response(
             score.expiration_date.isoformat() if score.expiration_date else None
         ),
         error=score.error,
-        fail_reason=get_fail_reason(passing_score, score.error, score.stamps),
+        fail_reason=get_fail_reason(
+            passing_score, score.error, score.stamps, score.evidence
+        ),
         stamps=score.stamps if score.stamps is not None else {},
         points_data=formatted_points_data,
         possible_points_data=formatted_possible_points_data,
@@ -574,7 +578,10 @@ def get_score_history(
             expiration_timestamp=score_data.get("expiration_date"),
             error=score_data.get("error"),
             fail_reason=get_fail_reason(
-                passing_score, score_data.get("error"), score_data.get("stamps")
+                passing_score,
+                score_data.get("error"),
+                score_data.get("stamps"),
+                evidence,
             ),
             stamps=score_data.get("stamps"),
         )

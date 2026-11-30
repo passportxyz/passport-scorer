@@ -43,3 +43,21 @@ def test_stamp_claimed_by_another_wallet_as_schema():
 
 def test_below_threshold():
     assert get_fail_reason(False, None, {"Google": stamp(False)}) == "below_threshold"
+
+
+LINKED = {"rawScore": "0", "threshold": "20", "linkedWallet": True}
+
+
+def test_linked_wallet():
+    assert get_fail_reason(False, None, {}, LINKED) == "linked_wallet"
+
+
+def test_linked_wallet_that_passes_or_errored_has_no_fail_reason():
+    assert get_fail_reason(True, None, {}, LINKED) is None
+    assert get_fail_reason(False, "Something went wrong", {}, LINKED) is None
+
+
+def test_evidence_without_the_marker_is_unchanged():
+    evidence = {"rawScore": "0", "threshold": "20"}
+    assert get_fail_reason(False, None, {}, evidence) == "no_valid_stamps"
+    assert get_fail_reason(False, None, {}, None) == "no_valid_stamps"
