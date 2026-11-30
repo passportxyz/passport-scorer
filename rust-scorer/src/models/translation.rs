@@ -38,14 +38,16 @@ impl ScoringResult {
             );
         }
         
+        let passing_score = self.binary_score >= Decimal::from(1);
         V2ScoreResponse {
             address: self.address.clone(),
             score: Some(format_decimal_5(self.raw_score)),
-            passing_score: self.binary_score >= Decimal::from(1),
+            passing_score,
             last_score_timestamp: Some(format_datetime_python(self.timestamp)),
             expiration_timestamp: self.expires_at.map(format_datetime_python),
             threshold: format_decimal_5(self.threshold),
             error: None,
+            fail_reason: super::v2_api::get_fail_reason(passing_score, None, &stamps, false),
             stamps,
             points_data: None,
             possible_points_data: None,

@@ -171,7 +171,7 @@ class TestBuildNonCanonicalResponse:
         # The member's own hidden row, as _save_hidden_member_score stores it.
         member_score = SimpleNamespace(
             passport=SimpleNamespace(address="0xbbb"),
-            evidence={"type": "ThresholdScoreCheck", "success": False, "rawScore": "0", "threshold": "20"},
+            evidence={"type": "ThresholdScoreCheck", "success": False, "rawScore": "0", "threshold": "20", "linkedWallet": True},
             last_score_timestamp=datetime(2024, 1, 1, 0, 0, 5, tzinfo=timezone.utc),
             expiration_date=None,
             error=None,
@@ -185,6 +185,7 @@ class TestBuildNonCanonicalResponse:
         assert result.score == Decimal(0)
         assert result.passing_score is False
         assert result.stamps == {}
+        assert result.fail_reason == "linked_wallet"
         # Its own timestamps, never the canonical's (identical values pair the wallets)
         assert result.last_score_timestamp == "2024-01-01T00:00:05+00:00"
         assert result.last_score_timestamp != canonical_response.last_score_timestamp

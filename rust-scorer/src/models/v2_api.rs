@@ -34,10 +34,39 @@ pub struct V2ScoreResponse {
     pub expiration_timestamp: Option<String>,
     pub threshold: String,  // Formatted with 5 decimals
     pub error: Option<String>,
+    /// Why the wallet does not pass (`get_fail_reason`). Null when it passes or
+    /// when `error` is set.
+    pub fail_reason: Option<String>,
     pub stamps: HashMap<String, V2StampScoreResponse>,
     pub points_data: Option<PointsData>,
     pub possible_points_data: Option<PointsData>,
     pub linked_score: Option<LinkedScoreResponse>,
+}
+
+/// Why a wallet does not pass, for partners. Same rule and values as Python's
+/// `get_fail_reason` (`api/v2/schema.py`); keep the two in step.
+///
+/// `linked_wallet` is a wallet linked to another that holds the group's score
+/// (internal-docs#978). It says only that the wallet is linked, not to which.
+pub fn get_fail_reason(
+    passing_score: bool,
+    error: Option<&str>,
+    stamps: &HashMap<String, V2StampScoreResponse>,
+    linked_wallet: bool,
+) -> Option<String> {
+    if passing_score || error.is_some() {
+        return None;
+    }
+    let reason = if linked_wallet {
+        "linked_wallet"
+    } else if stamps.is_empty() {
+        "no_valid_stamps"
+    } else if stamps.values().any(|stamp| stamp.dedup) {
+        "stamps_claimed_elsewhere"
+    } else {
+        "below_threshold"
+    };
+    Some(reason.to_string())
 }
 
 /// Internal score response type alias - includes human points data when available
@@ -86,6 +115,7 @@ impl V2ScoreResponse {
             expiration_timestamp: None,
             threshold: "0.00000".to_string(),
             error: Some(error_message),
+            fail_reason: None,
             stamps: HashMap::new(),
             points_data: None,
             possible_points_data: None,
@@ -203,4 +233,42 @@ pub struct CacheStampPayload {
     pub provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stamp: Option<Value>,
+}
+
+#[cfg(test)]
+mod fail_reason_tests {
+    use super::*;
+
+    fn stamp(dedup: bool) -> V2StampScoreResponse {
+        V2StampScoreResponse { score: "0.00000".to_string(), dedup, expiration_date: None }
+    }
+
+    /// Same rule as Python's `get_fail_reason` (`api/v2/schema.py`).
+    #[test]
+    fn fail_reason_matches_python() {
+        let none = HashMap::new();
+        let deduped = HashMap::from([("Google".to_string(), stamp(true))]);
+        let counted = HashMap::from([("Google".to_string(), stamp(false))]);
+
+        assert_eq!(get_fail_reason(true, None, &none, false), None);
+        assert_eq!(get_fail_reason(false, Some("boom"), &none, false), None);
+        assert_eq!(get_fail_reason(false, None, &none, false).as_deref(), Some("no_valid_stamps"));
+        assert_eq!(get_fail_reason(false, None, &deduped, false).as_deref(), Some("stamps_claimed_elsewhere"));
+        assert_eq!(get_fail_reason(false, None, &counted, false).as_deref(), Some("below_threshold"));
+        assert_eq!(get_fail_reason(false, None, &none, true).as_deref(), Some("linked_wallet"));
+        // A linked wallet that passes or failed to score has no fail reason.
+        assert_eq!(get_fail_reason(true, None, &none, true), None);
+        assert_eq!(get_fail_reason(false, Some("boom"), &none, true), None);
+    }
+
+    /// Serialized right after `error`, as Python does, and null when unset.
+    #[test]
+    fn fail_reason_is_serialized_after_error() {
+        let response = V2ScoreResponse::error("0x".to_string(), "boom".to_string());
+        let json = serde_json::to_string(&response).unwrap();
+        let error_at = json.find("\"error\"").unwrap();
+        let fail_at = json.find("\"fail_reason\":null").unwrap();
+        let stamps_at = json.find("\"stamps\"").unwrap();
+        assert!(error_at < fail_at && fail_at < stamps_at, "{json}");
+    }
 }

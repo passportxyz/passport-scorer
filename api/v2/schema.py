@@ -1,11 +1,47 @@
 from decimal import Decimal
 from typing import (
+    Any,
     Dict,
     Optional,
 )
 
 from ninja import Schema
-from pydantic import field_serializer, model_serializer
+from pydantic import Field, field_serializer, model_serializer
+
+# Why a wallet does not pass, for partners. Most specific first.
+FAIL_REASON_NO_VALID_STAMPS = "no_valid_stamps"
+FAIL_REASON_STAMPS_CLAIMED_ELSEWHERE = "stamps_claimed_elsewhere"
+FAIL_REASON_BELOW_THRESHOLD = "below_threshold"
+# A wallet linked to another that holds the group's score (#978). It says only
+# that the wallet is linked, not to which wallet.
+FAIL_REASON_LINKED_WALLET = "linked_wallet"
+
+
+def get_fail_reason(
+    passing_score: bool,
+    error: Optional[str],
+    stamps: Optional[Dict[str, Any]],
+    evidence: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Return why a wallet does not pass, or None if it passes.
+
+    None also when scoring failed (`error` is set) or the Stamps are unknown
+    (`stamps` is None, e.g. a score still processing or an old history event).
+    A linked wallet's stored row has `linkedWallet` in its evidence
+    (_save_hidden_member_score, and hidden_member_score_fields in rust-scorer).
+    The Rust scorer has the same rule; keep the two in step.
+    """
+    if passing_score or error or stamps is None:
+        return None
+    if evidence and evidence.get("linkedWallet"):
+        return FAIL_REASON_LINKED_WALLET
+    if not stamps:
+        return FAIL_REASON_NO_VALID_STAMPS
+    for stamp in stamps.values():
+        dedup = stamp.get("dedup") if isinstance(stamp, dict) else stamp.dedup
+        if dedup:
+            return FAIL_REASON_STAMPS_CLAIMED_ELSEWHERE
+    return FAIL_REASON_BELOW_THRESHOLD
 
 
 class PointsData(Schema):
@@ -58,6 +94,14 @@ class V2ScoreResponse(Schema):
     expiration_timestamp: Optional[str]
     threshold: Decimal
     error: Optional[str]
+    fail_reason: Optional[str] = Field(
+        default=None,
+        description=(
+            "Why the wallet does not pass: no_valid_stamps, "
+            "stamps_claimed_elsewhere, below_threshold or linked_wallet. "
+            "Null when it passes or when error is set."
+        ),
+    )
     stamps: Optional[Dict[str, V2StampScoreResponse]]
     points_data: Optional[PointsData] = None
     possible_points_data: Optional[PointsData] = None
