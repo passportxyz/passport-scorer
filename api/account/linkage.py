@@ -66,7 +66,7 @@ async def get_linked_addresses(address: str) -> list[str]:
 
     fresh_key = FRESH_KEY.format(address)
     last_good_key = LAST_GOOD_KEY.format(address)
-    cached = await cache.aget(fresh_key)
+    cached = await _cache_get(fresh_key)
     if cached is not None:
         return cached
 
@@ -75,7 +75,7 @@ async def get_linked_addresses(address: str) -> list[str]:
     except Exception as exc:
         # Outage: never poison the cache. Serve the last good value if present,
         # else fall back to solo.
-        last_good = await cache.aget(last_good_key)
+        last_good = await _cache_get(last_good_key)
         if last_good is not None:
             logger.warning(
                 "linked wallets: Silk fetch failed for %s, serving stale value (%s)",
@@ -94,8 +94,8 @@ async def get_linked_addresses(address: str) -> list[str]:
     linked = _normalize(raw_addresses, address)
     # Success path: refresh both the freshness key and the longer-lived last-good
     # key. Empty Silk responses normalize to the solo set and are cached too.
-    await cache.aset(fresh_key, linked, CACHE_TTL)
-    await cache.aset(last_good_key, linked, LAST_GOOD_TTL)
+    await _cache_set(fresh_key, linked, CACHE_TTL)
+    await _cache_set(last_good_key, linked, LAST_GOOD_TTL)
     return linked
 
 
@@ -117,7 +117,30 @@ async def _fetch_from_silk(address: str) -> list[str]:
             response.raise_for_status()
             body = await response.json()
 
-    return body.get("addresses", [])
+    addresses = body.get("addresses", []) if isinstance(body, dict) else None
+    # Raise on a malformed body, so the caller's fallback runs (as in Rust).
+    if not isinstance(addresses, list) or not all(
+        isinstance(addr, str) for addr in addresses
+    ):
+        raise ValueError(f"malformed Silk response: {body!r}")
+    return addresses
+
+
+async def _cache_get(key: str):
+    """Read the cache. A cache outage reads as a miss, so scoring goes on."""
+    try:
+        return await cache.aget(key)
+    except Exception as exc:
+        logger.warning("linked wallets: cache read failed for %s (%s)", key, exc)
+        return None
+
+
+async def _cache_set(key: str, value: list[str], ttl: int) -> None:
+    """Write the cache. A cache outage skips the write, so scoring goes on."""
+    try:
+        await cache.aset(key, value, ttl)
+    except Exception as exc:
+        logger.warning("linked wallets: cache write failed for %s (%s)", key, exc)
 
 
 def _normalize(addresses: list[str], address: str) -> list[str]:

@@ -703,3 +703,50 @@ async def test_fetch_from_silk_builds_request_and_parses_response(mocker):
         == "https://silk.test/api/public/linked-wallets/by-address/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     )
     assert session.requested_headers == {"X-Service-Key": "svc-key"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [{"addresses": None}, {"addresses": [None]}, {"addresses": "0xaa"}, ["0xaa"]],
+)
+async def test_fetch_from_silk_rejects_malformed_body(mocker, payload):
+    """A malformed body raises, so get_linked_addresses falls back (as Rust does)."""
+    session = _FakeSession(_FakeResp(200, payload))
+    mocker.patch("account.linkage.aiohttp.ClientSession", return_value=session)
+
+    from account.linkage import _fetch_from_silk, get_linked_addresses
+
+    with pytest.raises(ValueError):
+        await _fetch_from_silk("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cache_outage_does_not_break_lookup(mocker):
+    """If the cache raises on read and write, the Silk result is still returned."""
+    mocker.patch("account.linkage.cache.aget", AsyncMock(side_effect=ConnectionError("redis down")))
+    mocker.patch("account.linkage.cache.aset", AsyncMock(side_effect=ConnectionError("redis down")))
+    _patch_fetch(mocker, returns=["0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+
+    from account.linkage import get_linked_addresses
+
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cache_outage_and_silk_failure_falls_back_to_solo(mocker):
+    """Cache down and Silk down together: solo, not a 500."""
+    mocker.patch("account.linkage.cache.aget", AsyncMock(side_effect=ConnectionError("redis down")))
+    _patch_fetch(mocker, raises=aiohttp.ClientError("silk down"))
+
+    from account.linkage import get_linked_addresses
+
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ]
