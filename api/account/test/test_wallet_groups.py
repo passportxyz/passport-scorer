@@ -792,15 +792,16 @@ async def test_malformed_reply_does_not_mark_silk_down(mocker):
 
 
 @pytest.mark.asyncio
-async def test_fallback_logs_countable_event(mocker, caplog):
+async def test_fallback_logs_countable_event(mocker):
     """Each fallback logs the metric-filter token with its outcome."""
     _patch_fetch(mocker, raises=aiohttp.ClientError("silk down"))
+    warning = mocker.patch("account.linkage.logger.warning")
 
     from account.linkage import FALLBACK_EVENT, get_linked_addresses
 
-    with caplog.at_level("WARNING", logger="account.linkage"):
-        await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    assert f"{FALLBACK_EVENT} outcome=solo" in caplog.text
+    await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    fmt, *args = warning.call_args.args
+    assert (fmt % tuple(args)).startswith(f"{FALLBACK_EVENT} outcome=solo")
 
 
 @pytest.mark.asyncio
