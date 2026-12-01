@@ -717,8 +717,10 @@ async def test_fetch_from_silk_rejects_malformed_body(mocker, payload):
 
     from account.linkage import _fetch_from_silk, get_linked_addresses
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as excinfo:
         await _fetch_from_silk("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    # The message is logged, so it must not carry any address from the body.
+    assert "0x" not in str(excinfo.value)
     assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
         "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ]

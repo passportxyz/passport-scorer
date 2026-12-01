@@ -122,7 +122,11 @@ async def _fetch_from_silk(address: str) -> list[str]:
     if not isinstance(addresses, list) or not all(
         isinstance(addr, str) for addr in addresses
     ):
-        raise ValueError(f"malformed Silk response: {body!r}")
+        # Name only the type: the body can hold linked addresses, and the
+        # caller logs this message.
+        raise ValueError(
+            f"malformed Silk response: addresses is {type(addresses).__name__}"
+        )
     return addresses
 
 
