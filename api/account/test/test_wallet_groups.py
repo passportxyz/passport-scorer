@@ -466,7 +466,11 @@ def linkage_settings(settings):
     settings.SILK_AUTH_SERVER_URL = "https://silk.test"
     settings.SILK_SERVICE_API_KEY = "svc-key"
     cache.clear()
+    import account.linkage
+
+    account.linkage._session = None
     yield
+    account.linkage._session = None
     cache.clear()
 
 
@@ -692,7 +696,7 @@ class _FakeSession:
 async def test_fetch_from_silk_builds_request_and_parses_response(mocker):
     """Exercise the real _fetch_from_silk: URL, service-key header, JSON parsing."""
     session = _FakeSession(_FakeResp(200, {"addresses": ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}))
-    mocker.patch("account.linkage.aiohttp.ClientSession", return_value=session)
+    mocker.patch("account.linkage._get_session", return_value=session)
 
     from account.linkage import _fetch_from_silk
 
@@ -714,7 +718,7 @@ async def test_fetch_from_silk_builds_request_and_parses_response(mocker):
 async def test_fetch_from_silk_rejects_malformed_body(mocker, payload):
     """A malformed body raises, so get_linked_addresses falls back (as Rust does)."""
     session = _FakeSession(_FakeResp(200, payload))
-    mocker.patch("account.linkage.aiohttp.ClientSession", return_value=session)
+    mocker.patch("account.linkage._get_session", return_value=session)
 
     from account.linkage import _fetch_from_silk, get_linked_addresses
 
@@ -753,3 +757,59 @@ async def test_cache_outage_and_silk_failure_falls_back_to_solo(mocker):
     assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
         "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ]
+
+
+@pytest.mark.asyncio
+async def test_service_failure_skips_silk_until_marker_expires(mocker):
+    """After a 5xx, the next lookup skips Silk instead of waiting on it again."""
+    fetch = _patch_fetch(
+        mocker,
+        raises=aiohttp.ClientResponseError(MagicMock(), (), status=503),
+    )
+
+    from account.linkage import SILK_DOWN_KEY, get_linked_addresses
+
+    a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    c = "0xcccccccccccccccccccccccccccccccccccccccc"
+    assert await get_linked_addresses(a) == [a]
+    assert await get_linked_addresses(c) == [c]
+    fetch.assert_awaited_once()
+
+    await cache.adelete(SILK_DOWN_KEY)
+    assert await get_linked_addresses(c) == [c]
+    assert fetch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_malformed_reply_does_not_mark_silk_down(mocker):
+    """A bad body for one address must not stop lookups for every address."""
+    _patch_fetch(mocker, raises=ValueError("malformed Silk response"))
+
+    from account.linkage import SILK_DOWN_KEY, get_linked_addresses
+
+    await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert await cache.aget(SILK_DOWN_KEY) is None
+
+
+@pytest.mark.asyncio
+async def test_fallback_logs_countable_event(mocker, caplog):
+    """Each fallback logs the metric-filter token with its outcome."""
+    _patch_fetch(mocker, raises=aiohttp.ClientError("silk down"))
+
+    from account.linkage import FALLBACK_EVENT, get_linked_addresses
+
+    with caplog.at_level("WARNING", logger="account.linkage"):
+        await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert f"{FALLBACK_EVENT} outcome=solo" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_session_is_reused_across_lookups():
+    """Two lookups in one event loop share one HTTP session."""
+    from account.linkage import _get_session
+
+    first = _get_session()
+    try:
+        assert _get_session() is first
+    finally:
+        await first.close()

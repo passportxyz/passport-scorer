@@ -30,11 +30,20 @@ const LAST_GOOD_TTL: Duration = Duration::from_secs(60 * 60);
 const MAX_CACHE_ENTRIES: usize = 50_000;
 /// Per-request Silk timeout. Scoring is latency-sensitive; fail fast.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+/// After Silk fails as a service (timeout, connection error, 5xx, 401 or 403),
+/// skip it for this long, so an outage does not add `REQUEST_TIMEOUT` to every
+/// score request. Matches Python's `SILK_DOWN_TTL`.
+const SILK_DOWN_TTL: Duration = Duration::from_secs(10);
+/// Every fallback logs this token with an outcome, so a log metric filter can
+/// count fallbacks and alert on them. Matches Python's `FALLBACK_EVENT`.
+const FALLBACK_EVENT: &str = "linked_wallets_fallback";
 
 struct SilkConfig {
     enabled: bool,
     base_url: String,
     service_key: String,
+    /// Set when Silk fails as a service; lookups skip Silk until it passes.
+    down_until: Mutex<Option<Instant>>,
 }
 
 fn silk_config() -> &'static SilkConfig {
@@ -52,6 +61,7 @@ fn silk_config() -> &'static SilkConfig {
             .unwrap_or(false),
         base_url: std::env::var("SILK_AUTH_SERVER_URL").unwrap_or_default(),
         service_key: std::env::var("SILK_SERVICE_API_KEY").unwrap_or_default(),
+        down_until: Mutex::new(None),
     })
 }
 
@@ -121,6 +131,11 @@ async fn fetch_linked(
         }
     }
 
+    let silk_down = config.down_until.lock().unwrap().is_some_and(|until| Instant::now() < until);
+    if silk_down {
+        return fall_back(address, cache, "Silk marked down");
+    }
+
     match fetch_from_silk(address, config, client).await {
         Ok(raw) => {
             let normalized = normalize(raw, address);
@@ -128,20 +143,36 @@ async fn fetch_linked(
             normalized
         }
         Err(err) => {
-            // No-poison: never write the cache on failure. Serve the last good
-            // value if it is recent enough, else fall back to solo.
-            let last_good = cache.lock().unwrap().get(address)
-                .filter(|(_, fetched_at)| fetched_at.elapsed() < LAST_GOOD_TTL)
-                .map(|(value, _)| value.clone());
-            if let Some(value) = last_good {
-                warn!("linked wallets: Silk fetch failed for {address}, serving stale value ({err})");
-                value
-            } else {
-                warn!("linked wallets: Silk fetch failed for {address} with no recent cached value, falling back to solo ({err})");
-                solo
+            if is_service_failure(&err) {
+                *config.down_until.lock().unwrap() = Some(Instant::now() + SILK_DOWN_TTL);
             }
+            fall_back(address, cache, &err.to_string())
         }
     }
+}
+
+/// Serve the last good value if it is recent enough, else the solo set.
+/// Never writes the cache, so a failure cannot poison it.
+fn fall_back(address: &str, cache: &LinkedCache, reason: &str) -> Vec<String> {
+    let last_good = cache.lock().unwrap().get(address)
+        .filter(|(_, fetched_at)| fetched_at.elapsed() < LAST_GOOD_TTL)
+        .map(|(value, _)| value.clone());
+    if let Some(value) = last_good {
+        warn!("{FALLBACK_EVENT} outcome=stale: Silk lookup failed for {address}, serving stale value ({reason})");
+        value
+    } else {
+        warn!("{FALLBACK_EVENT} outcome=solo: Silk lookup failed for {address} with no recent cached value, falling back to solo ({reason})");
+        vec![address.to_string()]
+    }
+}
+
+/// True when the failure hits every address, not only this one. A body that
+/// does not parse is per-address, so it does not count.
+fn is_service_failure(err: &reqwest::Error) -> bool {
+    if let Some(status) = err.status() {
+        return status.is_server_error() || status.as_u16() == 401 || status.as_u16() == 403;
+    }
+    err.is_timeout() || err.is_connect()
 }
 
 /// GET the linked-wallet cluster for `address`. Non-2xx responses and transport
@@ -204,6 +235,7 @@ mod tests {
             enabled,
             base_url,
             service_key: "svc-key".to_string(),
+            down_until: Mutex::new(None),
         }
     }
 
@@ -421,5 +453,46 @@ mod tests {
         .await;
 
         assert!(cache.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn service_failure_skips_silk_until_marker_expires() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cfg = config(server.uri(), true);
+        let client = reqwest::Client::new();
+        let cache = empty_cache();
+
+        for addr in ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xcccccccccccccccccccccccccccccccccccccccc"] {
+            let result = fetch_linked(addr, &cfg, &client, &cache, CACHE_TTL).await;
+            assert_eq!(result, vec![addr.to_string()]);
+        }
+        // `expect(1)` is checked when the server drops: the second lookup skipped Silk.
+        assert!(cfg.down_until.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn malformed_reply_does_not_mark_silk_down() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "addresses": null })))
+            .mount(&server)
+            .await;
+        let cfg = config(server.uri(), true);
+
+        fetch_linked(
+            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            &cfg,
+            &reqwest::Client::new(),
+            &empty_cache(),
+            CACHE_TTL,
+        )
+        .await;
+
+        assert!(cfg.down_until.lock().unwrap().is_none());
     }
 }
