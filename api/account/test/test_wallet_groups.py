@@ -102,7 +102,9 @@ class TestWalletGroupCommunityClaim(TestCase):
         )
 
         # Create an expired score for 0xaaa
-        passport = Passport.objects.create(address="0xaaa", community=self.community)
+        passport = Passport.objects.create(
+            address="0xaaa", community=self.community
+        )
         Score.objects.create(
             passport=passport,
             score=Decimal("1"),
@@ -149,11 +151,7 @@ class TestBuildNonCanonicalResponse:
             threshold=Decimal("20"),
             error=None,
             stamps={
-                "ETH": {
-                    "score": "1.00000",
-                    "dedup": False,
-                    "expiration_date": "2025-01-01T00:00:00+00:00",
-                },
+                "ETH": {"score": "1.00000", "dedup": False, "expiration_date": "2025-01-01T00:00:00+00:00"},
             },
             linked_score=LinkedScoreResponse(
                 address="0xaaa",
@@ -163,27 +161,11 @@ class TestBuildNonCanonicalResponse:
                 expiration_timestamp="2025-01-01T00:00:00+00:00",
                 threshold=Decimal("20"),
                 stamps={
-                    "ETH": {
-                        "score": "1.00000",
-                        "dedup": False,
-                        "expiration_date": "2025-01-01T00:00:00+00:00",
-                    },
+                    "ETH": {"score": "1.00000", "dedup": False, "expiration_date": "2025-01-01T00:00:00+00:00"},
                 },
                 wallet_stamps={
-                    "0xaaa": {
-                        "ETH": {
-                            "score": "1.00000",
-                            "dedup": False,
-                            "expiration_date": "2025-01-01T00:00:00+00:00",
-                        }
-                    },
-                    "0xbbb": {
-                        "ETH": {
-                            "score": "0.00000",
-                            "dedup": True,
-                            "expiration_date": "2025-01-01T00:00:00+00:00",
-                        }
-                    },
+                    "0xaaa": {"ETH": {"score": "1.00000", "dedup": False, "expiration_date": "2025-01-01T00:00:00+00:00"}},
+                    "0xbbb": {"ETH": {"score": "0.00000", "dedup": True, "expiration_date": "2025-01-01T00:00:00+00:00"}},
                 },
             ),
         )
@@ -191,22 +173,14 @@ class TestBuildNonCanonicalResponse:
         # The member's own hidden row, as _save_hidden_member_score stores it.
         member_score = SimpleNamespace(
             passport=SimpleNamespace(address="0xbbb"),
-            evidence={
-                "type": "ThresholdScoreCheck",
-                "success": False,
-                "rawScore": "0",
-                "threshold": "20",
-                "linkedWallet": True,
-            },
+            evidence={"type": "ThresholdScoreCheck", "success": False, "rawScore": "0", "threshold": "20", "linkedWallet": True},
             last_score_timestamp=datetime(2024, 1, 1, 0, 0, 5, tzinfo=timezone.utc),
             expiration_date=None,
             error=None,
             stamps={},
         )
 
-        result = _build_non_canonical_response(
-            member_score, canonical_response, "WEIGHTED_BINARY"
-        )
+        result = _build_non_canonical_response(member_score, canonical_response, "WEIGHTED_BINARY")
 
         # Non-canonical gets score=0
         assert result.address == "0xbbb"
@@ -318,23 +292,11 @@ class TestStampMergeLogic:
         """Deduped stamps should NOT contribute to merged score."""
         score_a = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2027-01-01T00:00:00+00:00"}},
         )
         score_b = self._make_score(
             stamp_scores={},
-            stamps={
-                "Google": {
-                    "score": "0.00000",
-                    "dedup": True,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "0.00000", "dedup": True, "expiration_date": "2027-01-01T00:00:00+00:00"}},
         )
 
         merged = {}
@@ -352,23 +314,11 @@ class TestStampMergeLogic:
         """When both wallets have same provider non-deduped, canonical wins."""
         score_a = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2028-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2028-01-01T00:00:00+00:00"}},
         )
         score_b = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2026-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2026-01-01T00:00:00+00:00"}},
         )
 
         merged = {}
@@ -385,23 +335,11 @@ class TestStampMergeLogic:
         """Each merged stamp should track which wallet contributed it."""
         score_a = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2027-01-01T00:00:00+00:00"}},
         )
         score_b = self._make_score(
             stamp_scores={"Twitter": "15"},
-            stamps={
-                "Twitter": {
-                    "score": "15.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-06-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Twitter": {"score": "15.00000", "dedup": False, "expiration_date": "2027-06-01T00:00:00+00:00"}},
         )
 
         wallet_scores = {"0xaaa": score_a, "0xbbb": score_b}
@@ -420,23 +358,11 @@ class TestStampMergeLogic:
         """When both wallets have same provider, source_wallet is canonical."""
         score_a = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2027-01-01T00:00:00+00:00"}},
         )
         score_b = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2026-06-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2026-06-01T00:00:00+00:00"}},
         )
 
         wallet_scores = {"0xaaa": score_a, "0xbbb": score_b}
@@ -455,31 +381,15 @@ class TestStampMergeLogic:
         score_a = self._make_score(
             stamp_scores={"Google": "10", "ETH": "5"},
             stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                },
-                "ETH": {
-                    "score": "5.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                },
+                "Google": {"score": "10.00000", "dedup": False, "expiration_date": "2027-01-01T00:00:00+00:00"},
+                "ETH": {"score": "5.00000", "dedup": False, "expiration_date": "2027-01-01T00:00:00+00:00"},
             },
         )
         score_b = self._make_score(
             stamp_scores={"ETH": "5", "Twitter": "8"},
             stamps={
-                "ETH": {
-                    "score": "0.00000",
-                    "dedup": True,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                },
-                "Twitter": {
-                    "score": "8.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-06-01T00:00:00+00:00",
-                },
+                "ETH": {"score": "0.00000", "dedup": True, "expiration_date": "2027-01-01T00:00:00+00:00"},
+                "Twitter": {"score": "8.00000", "dedup": False, "expiration_date": "2027-06-01T00:00:00+00:00"},
             },
         )
 
@@ -504,23 +414,11 @@ class TestStampMergeLogic:
         """wallet_stamps shows raw per-wallet data regardless of merge outcome."""
         score_a = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2027-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2027-01-01T00:00:00+00:00"}},
         )
         score_b = self._make_score(
             stamp_scores={"Google": "10"},
-            stamps={
-                "Google": {
-                    "score": "10.00000",
-                    "dedup": False,
-                    "expiration_date": "2026-01-01T00:00:00+00:00",
-                }
-            },
+            stamps={"Google": {"score": "10.00000", "dedup": False, "expiration_date": "2026-01-01T00:00:00+00:00"}},
         )
 
         wallet_scores = {"0xaaa": score_a, "0xbbb": score_b}
@@ -535,14 +433,8 @@ class TestStampMergeLogic:
         assert "Google" in wallet_stamps["0xaaa"]
         assert "Google" in wallet_stamps["0xbbb"]
         # Can see different expiration dates
-        assert (
-            wallet_stamps["0xaaa"]["Google"]["expiration_date"]
-            == "2027-01-01T00:00:00+00:00"
-        )
-        assert (
-            wallet_stamps["0xbbb"]["Google"]["expiration_date"]
-            == "2026-01-01T00:00:00+00:00"
-        )
+        assert wallet_stamps["0xaaa"]["Google"]["expiration_date"] == "2027-01-01T00:00:00+00:00"
+        assert wallet_stamps["0xbbb"]["Google"]["expiration_date"] == "2026-01-01T00:00:00+00:00"
 
 
 # ============================================================
@@ -582,13 +474,7 @@ def linkage_settings(settings):
 async def test_killswitch_off_returns_solo_without_fetching(settings, mocker):
     """Killswitch off: no HTTP call, solo set returned."""
     settings.LINKED_WALLETS_SOURCE_ENABLED = False
-    fetch = _patch_fetch(
-        mocker,
-        returns=[
-            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        ],
-    )
+    fetch = _patch_fetch(mocker, returns=["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
 
     from account.linkage import get_linked_addresses
 
@@ -623,57 +509,28 @@ async def test_non_address_never_reaches_silk(mocker, address):
 @pytest.mark.asyncio
 async def test_killswitch_toggle_on_to_off(settings, mocker):
     """Flipping the killswitch off mid-process is picked up on the next call."""
-    fetch = _patch_fetch(
-        mocker,
-        returns=[
-            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        ],
-    )
+    fetch = _patch_fetch(mocker, returns=["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
 
     from account.linkage import get_linked_addresses
 
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
 
     settings.LINKED_WALLETS_SOURCE_ENABLED = False
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 
 
 @pytest.mark.asyncio
 async def test_happy_path_returns_normalized_cluster_and_caches(mocker):
     """A multi-address cluster is lowercased, deduped, sorted, and cached."""
-    fetch = _patch_fetch(
-        mocker,
-        returns=[
-            "0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
-            "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        ],
-    )
+    fetch = _patch_fetch(mocker, returns=["0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
 
     from account.linkage import FRESH_KEY, get_linked_addresses
 
     result = await get_linked_addresses("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 
-    assert result == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "0xcccccccccccccccccccccccccccccccccccccccc",
-    ]
+    assert result == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "0xcccccccccccccccccccccccccccccccccccccccc"]
     fetch.assert_awaited_once_with("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    assert await cache.aget(
-        FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    ) == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "0xcccccccccccccccccccccccccccccccccccccccc",
-    ]
+    assert await cache.aget(FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "0xcccccccccccccccccccccccccccccccccccccccc"]
 
 
 @pytest.mark.asyncio
@@ -683,17 +540,11 @@ async def test_empty_cluster_returns_solo_and_negative_caches(mocker):
 
     from account.linkage import FRESH_KEY, get_linked_addresses
 
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
-    assert await cache.aget(
-        FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    ) == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    assert await cache.aget(FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 
     # Second call is served from the negative cache without re-fetching.
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
     fetch.assert_awaited_once()
 
 
@@ -704,21 +555,13 @@ async def test_solo_silk_user_single_element(mocker):
 
     from account.linkage import get_linked_addresses
 
-    assert await get_linked_addresses("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
+    assert await get_linked_addresses("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 
 
 @pytest.mark.asyncio
 async def test_cache_hit_skips_second_fetch(mocker):
     """A second call within the freshness window hits the cache, no HTTP call."""
-    fetch = _patch_fetch(
-        mocker,
-        returns=[
-            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        ],
-    )
+    fetch = _patch_fetch(mocker, returns=["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
 
     from account.linkage import get_linked_addresses
 
@@ -733,28 +576,16 @@ async def test_cache_key_is_per_address(mocker):
     """Two different addresses do not share a cache entry."""
     fetch = AsyncMock(
         side_effect=lambda addr: {
-            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [
-                "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            ],
-            "0xcccccccccccccccccccccccccccccccccccccccc": [
-                "0xcccccccccccccccccccccccccccccccccccccccc",
-                "0xdddddddddddddddddddddddddddddddddddddddd",
-            ],
+            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+            "0xcccccccccccccccccccccccccccccccccccccccc": ["0xcccccccccccccccccccccccccccccccccccccccc", "0xdddddddddddddddddddddddddddddddddddddddd"],
         }[addr]
     )
     mocker.patch("account.linkage._fetch_from_silk", fetch)
 
     from account.linkage import get_linked_addresses
 
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    ]
-    assert await get_linked_addresses("0xcccccccccccccccccccccccccccccccccccccccc") == [
-        "0xcccccccccccccccccccccccccccccccccccccccc",
-        "0xdddddddddddddddddddddddddddddddddddddddd",
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    assert await get_linked_addresses("0xcccccccccccccccccccccccccccccccccccccccc") == ["0xcccccccccccccccccccccccccccccccccccccccc", "0xdddddddddddddddddddddddddddddddddddddddd"]
     assert fetch.await_count == 2
 
 
@@ -763,27 +594,15 @@ async def test_failure_with_stale_cache_serves_stale(mocker):
     """5xx after a prior success: serve the last good value, not solo."""
     from account.linkage import FRESH_KEY, get_linked_addresses
 
-    fetch = _patch_fetch(
-        mocker,
-        returns=[
-            "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        ],
-    )
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    ]
+    fetch = _patch_fetch(mocker, returns=["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
 
     # Simulate the freshness key expiring; last-good survives for stale fallback.
     await cache.adelete(FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
     fetch.side_effect = aiohttp.ClientError("503")
     fetch.return_value = None
 
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
 
 
 @pytest.mark.asyncio
@@ -793,9 +612,7 @@ async def test_failure_with_no_cache_falls_back_to_solo(mocker):
 
     from account.linkage import get_linked_addresses
 
-    assert await get_linked_addresses("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
+    assert await get_linked_addresses("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 
 
 @pytest.mark.asyncio
@@ -806,9 +623,7 @@ async def test_unauthorized_falls_back_like_any_failure(mocker):
 
     from account.linkage import get_linked_addresses
 
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 
 
 @pytest.mark.asyncio
@@ -818,9 +633,7 @@ async def test_timeout_falls_back_to_solo(mocker):
 
     from account.linkage import get_linked_addresses
 
-    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    ]
+    assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 
 
 @pytest.mark.asyncio
@@ -832,16 +645,8 @@ async def test_failure_does_not_poison_cache(mocker):
 
     await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
-    assert (
-        await cache.aget(FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-        is None
-    )
-    assert (
-        await cache.aget(
-            LAST_GOOD_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-        )
-        is None
-    )
+    assert await cache.aget(FRESH_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) is None
+    assert await cache.aget(LAST_GOOD_KEY.format("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) is None
 
 
 class _FakeResp:
@@ -886,27 +691,14 @@ class _FakeSession:
 @pytest.mark.asyncio
 async def test_fetch_from_silk_builds_request_and_parses_response(mocker):
     """Exercise the real _fetch_from_silk: URL, service-key header, JSON parsing."""
-    session = _FakeSession(
-        _FakeResp(
-            200,
-            {
-                "addresses": [
-                    "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                ]
-            },
-        )
-    )
+    session = _FakeSession(_FakeResp(200, {"addresses": ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}))
     mocker.patch("account.linkage._new_session", return_value=session)
 
     from account.linkage import _fetch_from_silk
 
     result = await _fetch_from_silk("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
-    assert result == [
-        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    ]
+    assert result == ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
     assert (
         session.requested_url
         == "https://silk.test/api/public/linked-wallets/by-address/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -938,14 +730,8 @@ async def test_fetch_from_silk_rejects_malformed_body(mocker, payload):
 @pytest.mark.asyncio
 async def test_cache_outage_does_not_break_lookup(mocker):
     """If the cache raises on read and write, the Silk result is still returned."""
-    mocker.patch(
-        "account.linkage.cache.aget",
-        AsyncMock(side_effect=ConnectionError("redis down")),
-    )
-    mocker.patch(
-        "account.linkage.cache.aset",
-        AsyncMock(side_effect=ConnectionError("redis down")),
-    )
+    mocker.patch("account.linkage.cache.aget", AsyncMock(side_effect=ConnectionError("redis down")))
+    mocker.patch("account.linkage.cache.aset", AsyncMock(side_effect=ConnectionError("redis down")))
     _patch_fetch(mocker, returns=["0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
 
     from account.linkage import get_linked_addresses
@@ -959,10 +745,7 @@ async def test_cache_outage_does_not_break_lookup(mocker):
 @pytest.mark.asyncio
 async def test_cache_outage_and_silk_failure_falls_back_to_solo(mocker):
     """Cache down and Silk down together: solo, not a 500."""
-    mocker.patch(
-        "account.linkage.cache.aget",
-        AsyncMock(side_effect=ConnectionError("redis down")),
-    )
+    mocker.patch("account.linkage.cache.aget", AsyncMock(side_effect=ConnectionError("redis down")))
     _patch_fetch(mocker, raises=aiohttp.ClientError("silk down"))
 
     from account.linkage import get_linked_addresses
