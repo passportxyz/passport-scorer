@@ -130,18 +130,10 @@ def _is_service_failure(exc: Exception) -> bool:
     return isinstance(exc, (asyncio.TimeoutError, aiohttp.ClientConnectionError))
 
 
-_session: aiohttp.ClientSession | None = None
-
-
-def _get_session() -> aiohttp.ClientSession:
-    """One shared session per event loop, so lookups reuse connections."""
-    global _session
-    loop = asyncio.get_running_loop()
-    if _session is None or _session.closed or _session._loop is not loop:
-        _session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
-        )
-    return _session
+def _new_session() -> aiohttp.ClientSession:
+    # A session per call: most callers go through async_to_sync, which runs each
+    # call in a new event loop, so a shared session would never be reused.
+    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT))
 
 
 async def _fetch_from_silk(address: str) -> list[str]:
@@ -156,9 +148,10 @@ async def _fetch_from_silk(address: str) -> list[str]:
     )
     headers = {"X-Service-Key": settings.SILK_SERVICE_API_KEY}
 
-    async with _get_session().get(url, headers=headers) as response:
-        response.raise_for_status()
-        body = await response.json()
+    async with _new_session() as session:
+        async with session.get(url, headers=headers) as response:
+            response.raise_for_status()
+            body = await response.json()
 
     addresses = body.get("addresses", []) if isinstance(body, dict) else None
     # Raise on a malformed body, so the caller's fallback runs (as in Rust).
