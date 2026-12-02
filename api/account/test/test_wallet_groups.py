@@ -692,7 +692,7 @@ class _FakeSession:
 async def test_fetch_from_silk_builds_request_and_parses_response(mocker):
     """Exercise the real _fetch_from_silk: URL, service-key header, JSON parsing."""
     session = _FakeSession(_FakeResp(200, {"addresses": ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}))
-    mocker.patch("account.linkage.aiohttp.ClientSession", return_value=session)
+    mocker.patch("account.linkage._new_session", return_value=session)
 
     from account.linkage import _fetch_from_silk
 
@@ -714,7 +714,7 @@ async def test_fetch_from_silk_builds_request_and_parses_response(mocker):
 async def test_fetch_from_silk_rejects_malformed_body(mocker, payload):
     """A malformed body raises, so get_linked_addresses falls back (as Rust does)."""
     session = _FakeSession(_FakeResp(200, payload))
-    mocker.patch("account.linkage.aiohttp.ClientSession", return_value=session)
+    mocker.patch("account.linkage._new_session", return_value=session)
 
     from account.linkage import _fetch_from_silk, get_linked_addresses
 
@@ -753,3 +753,75 @@ async def test_cache_outage_and_silk_failure_falls_back_to_solo(mocker):
     assert await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == [
         "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ]
+
+
+@pytest.mark.asyncio
+async def test_service_failure_skips_silk_until_marker_expires(mocker):
+    """After a 5xx, the next lookup skips Silk instead of waiting on it again."""
+    fetch = _patch_fetch(
+        mocker,
+        raises=aiohttp.ClientResponseError(MagicMock(), (), status=503),
+    )
+
+    from account.linkage import SILK_DOWN_KEY, get_linked_addresses
+
+    a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    c = "0xcccccccccccccccccccccccccccccccccccccccc"
+    assert await get_linked_addresses(a) == [a]
+    assert await get_linked_addresses(c) == [c]
+    fetch.assert_awaited_once()
+
+    await cache.adelete(SILK_DOWN_KEY)
+    assert await get_linked_addresses(c) == [c]
+    assert fetch.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_malformed_reply_does_not_mark_silk_down(mocker):
+    """A bad body for one address must not stop lookups for every address."""
+    _patch_fetch(mocker, raises=ValueError("malformed Silk response"))
+
+    from account.linkage import SILK_DOWN_KEY, get_linked_addresses
+
+    await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert await cache.aget(SILK_DOWN_KEY) is None
+
+
+@pytest.mark.asyncio
+async def test_fallback_logs_countable_event(mocker):
+    """Each fallback logs the metric-filter token with its outcome."""
+    _patch_fetch(mocker, raises=aiohttp.ClientError("silk down"))
+    warning = mocker.patch("account.linkage.logger.warning")
+
+    from account.linkage import FALLBACK_EVENT, get_linked_addresses
+
+    await get_linked_addresses("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    fmt, *args = warning.call_args.args
+    assert (fmt % tuple(args)).startswith(f"{FALLBACK_EVENT} outcome=solo")
+
+
+def test_fetch_from_silk_closes_its_session_under_async_to_sync(mocker):
+    """Each call runs in a fresh loop via async_to_sync, so its session must close."""
+    from asgiref.sync import async_to_sync
+
+    import account.linkage
+    from account.linkage import _fetch_from_silk
+
+    created = []
+    real_new_session = account.linkage._new_session
+
+    def tracking_new_session():
+        session = real_new_session()
+        mocker.patch.object(
+            session, "get", return_value=_FakeResp(200, {"addresses": []})
+        )
+        created.append(session)
+        return session
+
+    mocker.patch("account.linkage._new_session", side_effect=tracking_new_session)
+
+    for _ in range(3):
+        async_to_sync(_fetch_from_silk)("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+    assert len(created) == 3
+    assert all(isinstance(s, aiohttp.ClientSession) and s.closed for s in created)

@@ -16,10 +16,13 @@ Operational behaviour:
   is cached too (negative caching) so most addresses don't thunder the endpoint.
 - On any Silk failure we never poison the cache; we serve the last good value if
   we have one, otherwise fall back to the solo set.
+- A service failure marks Silk down for ``SILK_DOWN_TTL`` seconds, and lookups
+  skip Silk until it expires. Each fallback logs ``FALLBACK_EVENT``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -37,9 +40,17 @@ CACHE_TTL = 60
 LAST_GOOD_TTL = 60 * 60
 # Per-request Silk timeout (seconds). Scoring is latency-sensitive; fail fast.
 REQUEST_TIMEOUT = 2.0
+# After Silk fails as a service (timeout, connection error, 5xx, 401 or 403),
+# skip it for this many seconds, so an outage does not add REQUEST_TIMEOUT to
+# every score request.
+SILK_DOWN_TTL = 10
+# Every fallback logs this token with an outcome, so a log metric filter can
+# count fallbacks and alert on them: outcome=stale or outcome=solo.
+FALLBACK_EVENT = "linked_wallets_fallback"
 
 FRESH_KEY = "linked_wallets:v1:{}"
 LAST_GOOD_KEY = "linked_wallets:lastgood:{}"
+SILK_DOWN_KEY = "linked_wallets:silk_down"
 
 # The address goes into the Silk URL path, sent with the service key, so only a
 # plain EVM address may reach it (Silk applies the same rule and returns 400).
@@ -70,26 +81,15 @@ async def get_linked_addresses(address: str) -> list[str]:
     if cached is not None:
         return cached
 
+    if await _cache_get(SILK_DOWN_KEY):
+        return await _fall_back(address, last_good_key, "Silk marked down")
+
     try:
         raw_addresses = await _fetch_from_silk(address)
     except Exception as exc:
-        # Outage: never poison the cache. Serve the last good value if present,
-        # else fall back to solo.
-        last_good = await _cache_get(last_good_key)
-        if last_good is not None:
-            logger.warning(
-                "linked wallets: Silk fetch failed for %s, serving stale value (%s)",
-                address,
-                exc,
-            )
-            return last_good
-        logger.warning(
-            "linked wallets: Silk fetch failed for %s with no cached value, "
-            "falling back to solo (%s)",
-            address,
-            exc,
-        )
-        return [address]
+        if _is_service_failure(exc):
+            await _cache_set(SILK_DOWN_KEY, True, SILK_DOWN_TTL)
+        return await _fall_back(address, last_good_key, exc)
 
     linked = _normalize(raw_addresses, address)
     # Success path: refresh both the freshness key and the longer-lived last-good
@@ -97,6 +97,43 @@ async def get_linked_addresses(address: str) -> list[str]:
     await _cache_set(fresh_key, linked, CACHE_TTL)
     await _cache_set(last_good_key, linked, LAST_GOOD_TTL)
     return linked
+
+
+async def _fall_back(address: str, last_good_key: str, reason) -> list[str]:
+    """Serve the last good value if present, else the solo set.
+
+    Never writes the linkage cache, so a failure cannot poison it.
+    """
+    last_good = await _cache_get(last_good_key)
+    if last_good is not None:
+        logger.warning(
+            "%s outcome=stale: Silk lookup failed for %s, serving stale value (%s)",
+            FALLBACK_EVENT,
+            address,
+            reason,
+        )
+        return last_good
+    logger.warning(
+        "%s outcome=solo: Silk lookup failed for %s with no cached value, "
+        "falling back to solo (%s)",
+        FALLBACK_EVENT,
+        address,
+        reason,
+    )
+    return [address]
+
+
+def _is_service_failure(exc: Exception) -> bool:
+    """True when the failure hits every address, not only this one."""
+    if isinstance(exc, aiohttp.ClientResponseError):
+        return exc.status >= 500 or exc.status in (401, 403)
+    return isinstance(exc, (asyncio.TimeoutError, aiohttp.ClientConnectionError))
+
+
+def _new_session() -> aiohttp.ClientSession:
+    # A session per call: most callers go through async_to_sync, which runs each
+    # call in a new event loop, so a shared session would never be reused.
+    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT))
 
 
 async def _fetch_from_silk(address: str) -> list[str]:
@@ -110,9 +147,8 @@ async def _fetch_from_silk(address: str) -> list[str]:
         f"/api/public/linked-wallets/by-address/{address}"
     )
     headers = {"X-Service-Key": settings.SILK_SERVICE_API_KEY}
-    timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
 
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with _new_session() as session:
         async with session.get(url, headers=headers) as response:
             response.raise_for_status()
             body = await response.json()
@@ -139,7 +175,7 @@ async def _cache_get(key: str):
         return None
 
 
-async def _cache_set(key: str, value: list[str], ttl: int) -> None:
+async def _cache_set(key: str, value, ttl: int) -> None:
     """Write the cache. A cache outage skips the write, so scoring goes on."""
     try:
         await cache.aset(key, value, ttl)
