@@ -171,6 +171,14 @@ DATABASES = {
     },
 }
 
+# A transaction-mode pooler (Cloud SQL Managed Connection Pooling, PgBouncer)
+# can hand each transaction a different server connection, which breaks the
+# named cursors behind .iterator(). The read replicas keep server-side cursors:
+# point READ_REPLICA_*_URL at a direct connection for commands that stream.
+if env.bool("DISABLE_SERVER_SIDE_CURSORS", default=False):
+    for alias in ("default", "data_model"):
+        DATABASES[alias]["DISABLE_SERVER_SIDE_CURSORS"] = True
+
 DATABASE_ROUTERS = ["scorer.db_router.ScorerRouter"]
 
 # Password validation
