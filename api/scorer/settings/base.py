@@ -525,6 +525,9 @@ S3_OBJECT_KEY = env(
     "S3_OBJECT_KEY", default="batch_model_scoring_request/triggers/trigger_file.json"
 )
 S3_BUCKET_WAF = env("S3_BUCKET_WAF", default="passport-review-waf")
+# Off where no AWS WAF reads the generated rules (Google Cloud): per-key limits
+# are enforced in the app there, so the admin action is hidden.
+WAF_RULES_UPLOAD_ENABLED = env.bool("WAF_RULES_UPLOAD_ENABLED", default=True)
 
 DATA_SCIENCE_API_KEY = env("DATA_SCIENCE_API_KEY", default="abc")
 
