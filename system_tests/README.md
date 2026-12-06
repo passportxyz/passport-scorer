@@ -40,3 +40,10 @@ same variables as `.env.example` from the environment; no `.env` file is copied 
 docker build -t passport-system-tests .
 docker run --rm --env-file .env passport-system-tests
 ```
+
+The container exits non-zero when any test fails after its retries, so the job execution fails and an alert on
+failed executions fires. The Lambda (`index.mjs`) always returns status 200 and reports the outcome as
+`testsPassed` in its response body.
+
+Each failing test is retried before it counts as failed (`jest.retryTimes` in `jest/setupAfterEnv.js`). Set
+`SYSTEM_TESTS_RETRIES` to change how many times; it defaults to 4, as on the Lambda, and `0` turns retries off.
