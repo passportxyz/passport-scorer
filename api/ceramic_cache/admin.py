@@ -12,10 +12,30 @@ from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 from django.forms import ModelForm
 from django.utils import timezone
+from django.utils.html import format_html
 
+import api_logging as logging
 from scorer.scorer_admin import ScorerModelAdmin
 
 from .models import Ban, BanList, CeramicCache, Revocation, RevocationList
+
+log = logging.getLogger(__name__)
+
+
+def file_link(file):
+    """
+    What the changelist shows for a FileField, except that a URL that can't be
+    signed (e.g. a missing IAM grant on Google Cloud) shows as unavailable
+    instead of failing the whole page.
+    """
+    if not file:
+        return "-"
+    try:
+        url = file.url
+    except Exception:
+        log.warning("Could not build the URL for %s", file.name, exc_info=True)
+        return f"{file.name} (unavailable)"
+    return format_html('<a href="{}">{}</a>', url, file.name)
 
 
 @admin.action(
@@ -133,11 +153,15 @@ class RevocationListAdmin(admin.ModelAdmin):
     list_display = [
         "name",
         "description",
-        "csv_file",
+        "csv_file_link",
     ]
 
     def csv_file_url(self, obj: RevocationList):
         return obj.csv_file.url
+
+    @admin.display(description="Csv file", ordering="csv_file")
+    def csv_file_link(self, obj: RevocationList):
+        return file_link(obj.csv_file)
 
     def save_model(self, request, obj: RevocationList, form, change):
         super().save_model(request, obj, form, change)
@@ -293,11 +317,15 @@ class BanListAdmin(admin.ModelAdmin):
     list_display = [
         "name",
         "description",
-        "csv_file",
+        "csv_file_link",
     ]
 
     def csv_file_url(self, obj: BanList):
         return obj.csv_file.url
+
+    @admin.display(description="Csv file", ordering="csv_file")
+    def csv_file_link(self, obj: BanList):
+        return file_link(obj.csv_file)
 
     def save_model(self, request, obj: BanList, form, change):
         super().save_model(request, obj, form, change)

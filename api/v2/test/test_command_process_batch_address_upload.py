@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.conf import settings
 from django.core.files.base import ContentFile
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import TransactionTestCase
 from ninja import Schema
 
@@ -284,4 +284,48 @@ class TestProcessBatchModelAddressUploads(TransactionTestCase):
                 request.status,
                 BatchRequestStatus.ERROR.value,
                 f"Expected status ERROR, but got {request.status}",
+            )
+
+    def _create_invalid_request(self):
+        trigger_file = ContentFile(
+            json.dumps({"action": "score", "batch_model_scoring_request_id": 123}),
+            name="score.json",
+        )
+        return BatchModelScoringRequest.objects.create(
+            status=BatchRequestStatus.PENDING.value,
+            trigger_processing_file=trigger_file,
+            input_addresses_file=ContentFile("\n\n\n", name="addresses.json"),
+            model_list=["model1", "model2"],
+        )
+
+    def test_error_exits_zero_by_default(self):
+        scoring_request = self._create_invalid_request()
+
+        call_command(
+            "process_batch_model_address_upload",
+            str(scoring_request.trigger_processing_file),
+        )
+
+        scoring_request.refresh_from_db()
+        self.assertEqual(scoring_request.status, BatchRequestStatus.ERROR.value)
+
+    def test_error_fails_the_command_with_fail_on_error(self):
+        scoring_request = self._create_invalid_request()
+
+        with self.assertRaises(CommandError):
+            call_command(
+                "process_batch_model_address_upload",
+                str(scoring_request.trigger_processing_file),
+                "--fail-on-error",
+            )
+
+        scoring_request.refresh_from_db()
+        self.assertEqual(scoring_request.status, BatchRequestStatus.ERROR.value)
+
+    def test_unknown_trigger_fails_the_command_with_fail_on_error(self):
+        with self.assertRaises(CommandError):
+            call_command(
+                "process_batch_model_address_upload",
+                "no/such/trigger.json",
+                "--fail-on-error",
             )
