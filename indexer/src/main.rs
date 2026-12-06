@@ -10,14 +10,43 @@ use eyre::Result;
 use futures::try_join;
 use postgres::PostgresClient;
 use std::sync::Arc;
-use utils::get_env;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use utils::{get_env, get_env_optional};
 
 pub const LEGACY_CONTRACT_START_BLOCK: i32 = 16403024;
 pub const LEGACY_CONTRACT_ADDRESS: &str = "0x0E3efD5BE54CC0f4C64e0D186b0af4b7F2A0e95F";
 
+// Cloud Run only starts a service once something listens on $PORT. The
+// indexer has no HTTP API, so it answers that probe and nothing else.
+async fn serve_health_check(port: u16) -> std::io::Result<()> {
+    let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        tokio::spawn(async move {
+            // Read the request first: closing with it unread can reset the
+            // connection before the client sees the response.
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await;
+        });
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     dotenv().ok();
+
+    if let Some(port) = get_env_optional("PORT") {
+        let port = port.parse::<u16>().expect("PORT must be a port number");
+        tokio::spawn(async move {
+            if let Err(err) = serve_health_check(port).await {
+                eprintln!("Health check listener on port {} failed: {}", port, err);
+            }
+        });
+    }
 
     loop {
         let postgres_client = PostgresClient::new().await?;
