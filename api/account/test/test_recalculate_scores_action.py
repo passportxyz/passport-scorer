@@ -63,3 +63,43 @@ def test_reports_an_error_when_the_job_cannot_start(settings, mocker, scorer_com
     )
     assert "403" in message
     assert kwargs["level"] == messages.ERROR
+
+
+@pytest.mark.parametrize(
+    "error", [KeyError("access_token"), ValueError("Expecting value: line 1")]
+)
+def test_reports_an_error_when_the_job_answer_is_malformed(
+    settings, mocker, scorer_community, error
+):
+    settings.RESCORE_CLOUD_RUN_JOB = "projects/p/locations/l/jobs/rescore"
+    mocker.patch("account.admin.run_job", side_effect=error)
+    boto3_client = mocker.patch("account.admin.boto3.client")
+    modeladmin = MagicMock()
+
+    recalculate_scores(
+        modeladmin, MagicMock(), Community.objects.filter(id=scorer_community.id)
+    )
+
+    assert modeladmin.message_user.call_args.kwargs["level"] == messages.ERROR
+    assert "Could not start the rescore job" in modeladmin.message_user.call_args[0][1]
+    boto3_client.assert_not_called()
+
+
+def test_reports_an_error_when_nothing_is_configured(
+    settings, mocker, scorer_community
+):
+    settings.RESCORE_CLOUD_RUN_JOB = ""
+    settings.RESCORE_QUEUE_URL = ""
+    run_job = mocker.patch("account.admin.run_job")
+    boto3_client = mocker.patch("account.admin.boto3.client")
+    modeladmin = MagicMock()
+
+    recalculate_scores(
+        modeladmin, MagicMock(), Community.objects.filter(id=scorer_community.id)
+    )
+
+    run_job.assert_not_called()
+    boto3_client.assert_not_called()
+    message = modeladmin.message_user.call_args[0][1]
+    assert "RESCORE_QUEUE_URL" in message and "RESCORE_CLOUD_RUN_JOB" in message
+    assert modeladmin.message_user.call_args.kwargs["level"] == messages.ERROR
