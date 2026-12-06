@@ -59,18 +59,23 @@ def alb_event(target, method, path, headers, query=None, body="", b64=False):
 
 
 def analytics_rows():
-    return list(
-        AccountAPIKeyAnalytics.objects.order_by("id").values(
-            "path",
-            "path_segments",
-            "query_params",
-            "headers",
-            "payload",
-            "response",
-            "error",
-            "status_code",
+    try:
+        return list(
+            AccountAPIKeyAnalytics.objects.order_by("id").values(
+                "path",
+                "path_segments",
+                "query_params",
+                "headers",
+                "payload",
+                "response",
+                "error",
+                "status_code",
+            )
         )
-    )
+    finally:
+        # Runs on asgiref's thread; don't leave its connection open for the
+        # next test's flush or the test database teardown.
+        connections.close_all()
 
 
 async def assert_parity(

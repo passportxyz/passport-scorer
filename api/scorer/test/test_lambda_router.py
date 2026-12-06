@@ -479,6 +479,32 @@ async def test_request_body_over_1mb_is_413():
     assert spy.calls == []
 
 
+async def test_client_disconnect_does_not_invoke_handler():
+    spy = Spy()
+    router, _, _ = make_router(PUB, {lr.CC_BULK_POST.handler: spy})
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/ceramic-cache/stamps/bulk",
+        "headers": [],
+        "query_string": b"",
+    }
+    messages = [
+        {"type": "http.request", "body": b"[", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent = []
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    await router(scope, receive, send)
+    assert spy.calls == [] and sent == []
+
+
 async def test_handler_runs_like_a_lambda_runtime():
     """
     Handlers get a thread with no running loop but a usable

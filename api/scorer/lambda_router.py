@@ -489,13 +489,18 @@ def invoke_handler(handler: Callable, event: dict, context: LambdaContext):
 ###########################################################
 
 
+class _ClientDisconnected(Exception):
+    pass
+
+
 async def _read_body(receive, limit: int) -> Optional[bytes]:
     chunks = []
     size = 0
     while True:
         message = await receive()
         if message["type"] == "http.disconnect":
-            break
+            # The ALB never invokes the Lambda for an incomplete request
+            raise _ClientDisconnected()
         chunk = message.get("body", b"")
         size += len(chunk)
         if size > limit:
@@ -546,7 +551,10 @@ class LambdaRouter:
             )
 
         target: LambdaTarget = rule.target
-        body = await _read_body(receive, ONE_MB)
+        try:
+            body = await _read_body(receive, ONE_MB)
+        except _ClientDisconnected:
+            return
         if body is None:
             return await _send(send, alb_error(413, "Request Entity Too Large"))
 
