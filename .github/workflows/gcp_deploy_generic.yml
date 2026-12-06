@@ -1,0 +1,114 @@
+name: Library - Deploy to GCP
+
+# Deploys one commit to Passport's GCP project through passportxyz/core-infra's
+# workflows, which hold the GCP credentials: build the images, deploy each
+# service stack with the new digest, then publish the developer site. Callers
+# run it only for production and only when the repository variable
+# GCP_DEPLOY_ENABLED is "true", so with the variable unset a release is AWS-only.
+#
+# Needs the secret CORE_INFRA_DISPATCH_TOKEN: a token for core-infra only, with
+# Actions read and write (and the Metadata read that comes with it).
+#
+# The verifier image is not built here: no core-infra stack deploys it yet.
+
+on:
+  workflow_call:
+    inputs:
+      refspec:
+        description: "The commit to deploy (a full or short SHA)"
+        type: string
+        required: true
+      backends:
+        description: "Build and deploy scorer-api and the staking indexer"
+        type: boolean
+        default: false
+      developer:
+        description: "Publish the developer site (interface/)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ref:
+    name: Resolve commit
+    runs-on: ubuntu-latest
+    steps:
+      # core-infra checks the commit out by ref, which needs the full SHA.
+      - id: sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REFSPEC: ${{ inputs.refspec }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REFSPEC" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+
+  backends:
+    name: GCP services
+    if: inputs.backends
+    needs: [ref]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      SHA: ${{ needs.ref.outputs.sha }}
+    steps:
+      # The helper comes from the workflow's own revision; the commit being
+      # deployed may predate it.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Build images
+        id: build
+        run: |
+          s=.github/scripts/core-infra.sh
+          declare -A run
+          for service in scorer-api indexer; do
+            run[$service]=$("$s" dispatch gcp-build-image.yml "service=$service" "ref=$SHA")
+          done
+          for service in scorer-api indexer; do
+            "$s" wait "${run[$service]}"
+          done
+          # Each digest is assigned before use so a failed download stops the step.
+          digest=$("$s" image "${run[scorer-api]}")
+          echo "scorer_api=$digest" >> "$GITHUB_OUTPUT"
+          digest=$("$s" image "${run[indexer]}")
+          echo "indexer=$digest" >> "$GITHUB_OUTPUT"
+      - name: Deploy service stacks
+        env:
+          SCORER_API_IMAGE: ${{ steps.build.outputs.scorer_api }}
+          INDEXER_IMAGE: ${{ steps.build.outputs.indexer }}
+        run: |
+          s=.github/scripts/core-infra.sh
+          runs=()
+          runs+=("$("$s" dispatch gcp-deploy-infra.yml stack=scorer-api command=up "image=$SCORER_API_IMAGE")")
+          # The indexer stays stopped on GCP until GCP_STAKING_INDEXER_ENABLED; the image is kept current.
+          runs+=("$("$s" dispatch gcp-deploy-infra.yml stack=staking-indexer command=up "image=$INDEXER_IMAGE")")
+          for id in "${runs[@]}"; do
+            "$s" wait "$id"
+          done
+
+  developer:
+    name: GCP developer site
+    needs: [ref, backends]
+    # Runs after the services when they are deployed, and alone when they are not asked for.
+    if: ${{ !failure() && !cancelled() && needs.ref.result == 'success' && (needs.backends.result == 'success' || needs.backends.result == 'skipped') && inputs.developer }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      SHA: ${{ needs.ref.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Publish the developer site
+        run: |
+          s=.github/scripts/core-infra.sh
+          id=$("$s" dispatch gcp-deploy-site.yml site=developer "ref=$SHA")
+          "$s" wait "$id"

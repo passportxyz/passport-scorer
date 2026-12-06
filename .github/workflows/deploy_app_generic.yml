@@ -51,3 +51,14 @@ jobs:
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: ${{ github.event.inputs.environment || 'review' }}
+
+  # GCP_DEPLOY_ENABLED unset keeps the production developer site on AWS only.
+  push-app-to-gcp:
+    name: Publish UI to GCP
+    needs: [ref, push-app-to-s3]
+    if: ${{ github.event.inputs.environment == 'production' && vars.GCP_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets: inherit
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      developer: true
