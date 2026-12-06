@@ -1,6 +1,8 @@
 from unittest.mock import MagicMock
 
 import pytest
+import requests
+from django.contrib import messages
 
 from account.admin import recalculate_scores
 from account.models import Community
@@ -41,3 +43,23 @@ def test_sends_to_sqs_when_no_job_is_configured(settings, mocker, scorer_communi
     run_job.assert_not_called()
     assert sqs.send_message.call_args.kwargs["QueueUrl"] == "https://sqs.example/queue"
     assert sqs.send_message.call_args.kwargs["MessageBody"] == str(scorer_community.id)
+
+
+def test_reports_an_error_when_the_job_cannot_start(settings, mocker, scorer_community):
+    settings.RESCORE_CLOUD_RUN_JOB = "projects/p/locations/l/jobs/rescore"
+    mocker.patch(
+        "account.admin.run_job",
+        side_effect=requests.HTTPError("403 Client Error: Forbidden"),
+    )
+    modeladmin = MagicMock()
+
+    recalculate_scores(
+        modeladmin, MagicMock(), Community.objects.filter(id=scorer_community.id)
+    )
+
+    message, kwargs = (
+        modeladmin.message_user.call_args[0][1],
+        modeladmin.message_user.call_args.kwargs,
+    )
+    assert "403" in message
+    assert kwargs["level"] == messages.ERROR

@@ -5,6 +5,7 @@ from math import exp
 from operator import ge
 
 import boto3
+import requests
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
@@ -55,10 +56,18 @@ def recalculate_scores(modeladmin, request, queryset):
     community_ids = [str(id) for id in queryset.values_list("id", flat=True)]
 
     if settings.RESCORE_CLOUD_RUN_JOB:
-        operation = run_job(
-            settings.RESCORE_CLOUD_RUN_JOB,
-            ["--community-ids", ",".join(community_ids)],
-        )
+        try:
+            operation = run_job(
+                settings.RESCORE_CLOUD_RUN_JOB,
+                ["--community-ids", ",".join(community_ids)],
+            )
+        except requests.RequestException as e:
+            modeladmin.message_user(
+                request,
+                f"Could not start the rescore job: {e}",
+                level=messages.ERROR,
+            )
+            return
         modeladmin.message_user(
             request,
             f"Submitted {len(community_ids)} communities for recalculation with operation {operation}",
