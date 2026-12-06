@@ -19,7 +19,13 @@ from ninja_extra.exceptions import APIException
 
 import api_logging as logging
 from account.api_key_validator import FastAPIKeyValidator
-from account.models import Account, AccountAPIKey, AccountAPIKeyAnalytics
+from account.models import (
+    Account,
+    AccountAPIKey,
+    AccountAPIKeyAnalytics,
+    AnalysisRateLimits,
+    RateLimits,
+)
 from registry.api.schema import SubmitPassportPayload
 from registry.atasks import asave_api_key_analytics
 from registry.exceptions import (
@@ -349,8 +355,12 @@ def check_rate_limit(request):
     if request.path.startswith("/passport/") or request.path.startswith(
         "/v2/models/score/"
     ):
+        record_rate_limit(
+            request, request.api_key.analysis_rate_limit, AnalysisRateLimits
+        )
         ratelimited = check_analysis_rate_limit(request)
     else:
+        record_rate_limit(request, request.api_key.rate_limit, RateLimits)
         ratelimited = check_standard_rate_limit(request)
 
     request.limited = ratelimited or old_limited
@@ -358,6 +368,17 @@ def check_rate_limit(request):
     if ratelimited:
         cls = getattr(settings, "RATELIMIT_EXCEPTION_CLASS", Ratelimited)
         raise (import_string(cls) if isinstance(cls, str) else cls)()
+
+
+def record_rate_limit(request, rate, tiers) -> None:
+    """
+    Keeps the applied rate and its tier name on the request for the request log.
+    A rate outside the tier list (set by hand) is logged as "CUSTOM".
+    """
+    request.rate_limit = rate
+    request.rate_limit_tier = next(
+        (tier.name for tier in tiers if tier.value == (rate or "")), "CUSTOM"
+    )
 
 
 def check_standard_rate_limit(request) -> bool:
