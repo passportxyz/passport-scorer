@@ -23,7 +23,6 @@ from registry.api.utils import (
 from registry.exceptions import InvalidAddressException
 from registry.models import BatchModelScoringRequest, BatchRequestStatus
 from scorer.settings.model_config import MODEL_AGGREGATION_NAMES
-from scorer.storage_backends import GoogleCloudStorage
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +106,9 @@ BULK_SCORE_DOWNLOAD_URL_EXPIRY = timedelta(hours=24)
 
 def get_bulk_score_download_url(key: str) -> str:
     if settings.GS_BUCKET_NAME:
+        # Imported here so processes on AWS don't load the Google client.
+        from scorer.storage_backends import GoogleCloudStorage
+
         return GoogleCloudStorage(
             bucket_name=settings.BULK_SCORE_REQUESTS_BUCKET_NAME,
             expiration=BULK_SCORE_DOWNLOAD_URL_EXPIRY,

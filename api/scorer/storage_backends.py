@@ -6,6 +6,7 @@ import io
 
 import google.auth
 import google.auth.transport.requests
+from django.core.files.base import ContentFile
 from storages.backends import gcloud
 
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
@@ -27,6 +28,14 @@ class GoogleCloudStorage(gcloud.GoogleCloudStorage):
         if "r" in mode and "b" not in mode:
             file.file = io.TextIOWrapper(file.file, encoding="utf-8")
         return file
+
+    def _save(self, name, content):
+        # The GCS client only uploads bytes, while the S3 backend also encodes
+        # str content; the batch trigger and results files are str ContentFiles.
+        if isinstance(content.read(0), str):
+            content.seek(0)
+            content = ContentFile(content.read().encode("utf-8"), name=content.name)
+        return super()._save(name, content)
 
     def url(self, name, parameters=None):
         if self.credentials is None and self.querystring_auth:

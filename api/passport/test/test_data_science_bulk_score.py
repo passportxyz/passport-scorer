@@ -109,7 +109,7 @@ def test_get_batch_analysis_stats_signs_gcs_url_when_configured(
 ):
     settings.GS_BUCKET_NAME = "media-bucket"
     settings.BULK_SCORE_REQUESTS_BUCKET_NAME = "bulk-bucket"
-    storage = mocker.patch("passport.api.GoogleCloudStorage")
+    storage = mocker.patch("scorer.storage_backends.GoogleCloudStorage")
     storage.return_value.url.return_value = "https://example.com/signed-url"
     s3_client = mocker.patch("passport.api.get_s3_client")
 
