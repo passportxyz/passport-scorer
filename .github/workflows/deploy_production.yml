@@ -22,9 +22,24 @@ jobs:
       docker_tag: ${{ steps.ref.outputs.docker_tag }}
       refspec: ${{ steps.ref.outputs.refspec }}
 
+  # Until the database cutover AWS and GCP share the prod database, so the
+  # release's migrations run on GCP before AWS deploys, and the AWS deploy
+  # needs this job. With GCP_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  migrate-gcp:
+    name: Migrate the prod database on GCP
+    needs: [ref]
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: prod
+      migrate_only: true
+      enabled: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+
   deploy:
     name: Deploy
-    needs: [ref]
+    needs: [ref, migrate-gcp]
     uses: ./.github/workflows/deploy_generic.yml
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
