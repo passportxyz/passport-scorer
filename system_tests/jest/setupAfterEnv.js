@@ -1,4 +1,7 @@
-jest.retryTimes(4);
+// Every failing test is retried this many times before it counts as failed.
+// The default is what the Lambda has always run with.
+const retries = Number.parseInt(process.env.SYSTEM_TESTS_RETRIES ?? "4", 10);
+jest.retryTimes(Number.isNaN(retries) ? 4 : retries);
 
 // This adds a custom matcher which checks for a status and prints
 // response details if it fails. This avoids super unhelpful
