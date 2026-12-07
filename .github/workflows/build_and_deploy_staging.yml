@@ -31,12 +31,41 @@ jobs:
       environment: review
     secrets: inherit
 
+  # GCP staging's migrations run before the AWS staging deploy, in the same
+  # order as prod (where the two share a database); the AWS deploy needs this
+  # job. With GCP_STAGING_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  migrate-gcp:
+    name: Migrate the staging database on GCP
+    needs: [test, ref]
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      migrate_only: true
+      enabled: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+
   deploy:
     name: Deploy
-    needs: [test, ref]
+    needs: [test, ref, migrate-gcp]
     uses: ./.github/workflows/build_and_deploy_generic.yml
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       docker_tag: ${{ needs.ref.outputs.docker_tag }}
       environment: staging
     secrets: inherit
+
+  # Staging on GCP too, once AWS staging has it. Nothing waits on this job;
+  # GCP_STAGING_DEPLOY_ENABLED unset skips it.
+  deploy-gcp:
+    name: Deploy to Staging on GCP
+    needs: [ref, deploy]
+    if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      backends: true

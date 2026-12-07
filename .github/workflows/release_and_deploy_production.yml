@@ -49,9 +49,24 @@ jobs:
           commit: ${{ needs.ref.outputs.refspec }}
           draft: true
 
+  # GCP staging's migrations run before the AWS staging deploy, in the same
+  # order as prod (where the two share a database); the AWS deploy needs this
+  # job. With GCP_STAGING_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  migrate-staging-gcp:
+    name: Migrate the staging database on GCP
+    needs: [create-draft-release, ref]
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      migrate_only: true
+      enabled: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+
   deploy-staging:
     name: Deploy to Staging
-    needs: [create-draft-release, ref]
+    needs: [create-draft-release, ref, migrate-staging-gcp]
     uses: ./.github/workflows/build_and_deploy_generic.yml
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
@@ -59,6 +74,20 @@ jobs:
       environment: staging
       build_rust_scorer: true
     secrets: inherit
+
+  # Staging on GCP too, once AWS staging has it. Nothing waits on this job;
+  # GCP_STAGING_DEPLOY_ENABLED unset skips it.
+  deploy-staging-gcp:
+    name: Deploy to Staging on GCP
+    needs: [ref, deploy-staging]
+    if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      backends: true
 
   deploy-interface-to-staging:
     # TODO (#106): remove this after deploy to S3 is final
@@ -80,9 +109,24 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           branch: staging-interface
 
+  # Until the database cutover AWS and GCP share the prod database, so the
+  # release's migrations run on GCP before AWS deploys, and the AWS deploy
+  # needs this job. With GCP_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  migrate-production-gcp:
+    name: Migrate the prod database on GCP
+    needs: [ref, deploy-staging, deploy-interface-to-staging]
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: prod
+      migrate_only: true
+      enabled: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+
   deploy-production:
     name: Deploy to Production
-    needs: [ref, deploy-staging, deploy-interface-to-staging]
+    needs: [ref, deploy-staging, deploy-interface-to-staging, migrate-production-gcp]
     uses: ./.github/workflows/build_and_deploy_generic.yml
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
