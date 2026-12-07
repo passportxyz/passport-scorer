@@ -2,8 +2,7 @@ name: Deploy App Generic
 run-name: Deploy UI to  - ${{ github.event.inputs.environment || 'review' }}
 
 on:
-  push:
-    branches: [main]
+  # No push trigger: pushes deployed to the retired review environment and always failed.
   workflow_dispatch:
     inputs:
       commit:
