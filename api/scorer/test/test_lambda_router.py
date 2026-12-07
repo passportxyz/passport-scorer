@@ -12,10 +12,13 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from asgiref.sync import async_to_sync
+from structlog.contextvars import bind_contextvars, get_contextvars
 
 from scorer import lambda_router as lr
 from scorer.test.lambda_router_helpers import asgi_call
@@ -180,6 +183,75 @@ def test_target_groups_are_single_value():
     assert "multi_value_headers" not in source
 
 
+# Every construct in infra that creates an ALB listener rule, and how many
+# times each file uses it. The router models the rules of routing-rules.ts and
+# the /registry/* rule of index.ts; anything else that can create a rule must
+# be looked at (and added to the router if it routes to this code) before this
+# table is updated.
+LISTENER_RULE_CONSTRUCTS = re.compile(
+    r"new (?:[\w.]+\.)?ListenerRule\("
+    r"|\b(?:createListenerRule|createWeightedListenerRule|buildHttpLambdaFn"
+    r"|createEmbedLambdaGeneric|createAppLambdaGeneric|createEmbedLambdaRateLimit"
+    r"|createVerifierService|createScorerECSService)\("
+    r"|httpListenerRulePaths:"
+)
+CONSTRUCT_DEFINITION = re.compile(r"function \w+\($")
+
+
+def listener_rule_constructs() -> dict:
+    found = {}
+    for path in sorted(INFRA.rglob("*.ts")):
+        if "node_modules" in path.parts:
+            continue
+        for line in path.read_text().splitlines():
+            for match in LISTENER_RULE_CONSTRUCTS.finditer(line):
+                if CONSTRUCT_DEFINITION.search(line[: match.end()]):
+                    continue
+                key = (
+                    str(path.relative_to(INFRA)),
+                    re.sub(r"new [\w.]+\.", "new ", match.group(0)).rstrip("(:"),
+                )
+                found[key] = found.get(key, 0) + 1
+    return found
+
+
+def test_no_listener_rules_outside_the_known_constructs():
+    parsed = parse_routing_rules()
+    source = read_infra("lib/scorer/routing-rules.ts")
+    calls = len(re.findall(r"\bcreate(?:Weighted)?ListenerRule\(", source))
+    # parse_routing_rules() read every rule routing-rules.ts creates
+    assert calls == len(parsed)
+
+    assert listener_rule_constructs() == {
+        # The two helpers routing-rules.ts calls
+        ("lib/scorer/routing-utils.ts", "new ListenerRule"): 2,
+        ("lib/scorer/routing-rules.ts", "createListenerRule"): len(
+            re.findall(r"\bcreateListenerRule\(", source)
+        ),
+        ("lib/scorer/routing-rules.ts", "createWeightedListenerRule"): len(
+            re.findall(r"\bcreateWeightedListenerRule\(", source)
+        ),
+        # createScorerECSService adds a rule when given httpListenerRulePaths,
+        # which only the registry service (/registry/*, priority 3000) is.
+        # buildHttpLambdaFn is never called.
+        ("lib/scorer/new_service.ts", "new ListenerRule"): 2,
+        ("aws/index.ts", "createScorerECSService"): 3,
+        ("aws/index.ts", "httpListenerRulePaths"): 1,
+        # Never called: createEmbedLambdaGeneric (alias createAppLambdaGeneric)
+        # and createEmbedLambdaRateLimit.
+        ("aws/embed/lambda_generic.ts", "new ListenerRule"): 1,
+        ("aws/embed/rate_limit.ts", "new ListenerRule"): 1,
+        # /verifier/* on the internal listener goes to the verifier service,
+        # which is not this code: the router leaves it out on purpose.
+        ("aws/verifier.ts", "new ListenerRule"): 1,
+        ("aws/index.ts", "createVerifierService"): 1,
+    }
+    index = read_infra("aws/index.ts")
+    assert re.search(
+        r'albPriorityRule: 1011,\s*pathPatterns: \["/verifier/\*"\]', index
+    )
+
+
 ###########################################################
 # Dispatch
 ###########################################################
@@ -260,7 +332,28 @@ class FakeDjango:
         await send({"type": "http.response.body", "body": b"django"})
 
 
-def make_router(listener, spies=None):
+POOLS = []
+
+
+def make_pool(threads=2, queue_size=4, max_abandoned=2, on_exhausted=None):
+    pool = lr.HandlerPool(
+        threads,
+        queue_size,
+        max_abandoned,
+        on_exhausted or (lambda: pytest.fail("pool exhausted")),
+    )
+    POOLS.append(pool)
+    return pool
+
+
+@pytest.fixture(autouse=True)
+def shut_down_pools():
+    yield
+    while POOLS:
+        POOLS.pop().shutdown()
+
+
+def make_router(listener, spies=None, pool=None):
     spies = spies or {}
     handlers = {
         handler: spies.get(handler, Spy())
@@ -272,7 +365,8 @@ def make_router(listener, spies=None):
     }
     rules = lr.PUBLIC_RULES if listener == PUB else lr.INTERNAL_RULES
     django = FakeDjango()
-    return lr.LambdaRouter(rules, django, handlers), handlers, django
+    router = lr.LambdaRouter(rules, django, handlers, pool=pool or make_pool())
+    return router, handlers, django
 
 
 @pytest.mark.parametrize("listener,method,path,host,expected", ROUTES)
@@ -536,6 +630,8 @@ async def test_handler_runs_like_a_lambda_runtime():
 def test_applications_use_their_own_tables():
     assert lr.public_application.rules is lr.PUBLIC_RULES
     assert lr.internal_application.rules is lr.INTERNAL_RULES
+    assert lr.public_application.pool is lr.internal_application.pool
+    assert lr.public_application.pool is lr.default_pool()
     assert set(lr.public_application.handlers) == {
         r.target.handler
         for r in lr.PUBLIC_RULES + lr.INTERNAL_RULES
@@ -554,3 +650,319 @@ def test_imports_standalone_like_gunicorn():
         text=True,
     )
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+###########################################################
+# Paths
+###########################################################
+
+
+@pytest.mark.parametrize(
+    "method,path,expected,event_path",
+    [
+        # `$` would match before the trailing newline of a decoded path
+        ("GET", "/ceramic-cache/weights%0A", lr.DJANGO, None),
+        ("GET", "/ceramic-cache/weights%0a", lr.DJANGO, None),
+        # Encoded letters are not decoded before matching
+        ("GET", "/ceramic-cache/w%65ights", lr.DJANGO, None),
+        ("GET", "/account/%6Eonce", lr.DJANGO, None),
+        # An encoded slash is not a path separator
+        ("GET", "/v2/models/score%2F0xabc", lr.DJANGO, None),
+        (
+            "GET",
+            "/v2/stamps/1/score/0xabc%2Fhistory",
+            lr.V2_STAMP_SCORE,
+            "/v2/stamps/1/score/0xabc%2Fhistory",
+        ),
+        # Wildcards match encoded characters as they are, and the handler sees
+        # the path that matched
+        (
+            "GET",
+            "/v2/models/score/0xabc%0A",
+            lr.V2_MODEL_SCORE,
+            "/v2/models/score/0xabc%0A",
+        ),
+        (
+            "POST",
+            "/ceramic-cache/score/0x%61bc",
+            lr.CC_SCORE_POST,
+            "/ceramic-cache/score/0x%61bc",
+        ),
+    ],
+)
+async def test_rules_match_the_raw_path(method, path, expected, event_path):
+    router, handlers, django = make_router(PUB)
+    status, _, _ = await asgi_call(router, method, path, headers=[("Host", HOST)])
+    called = {h: s.calls for h, s in handlers.items() if s.calls}
+    if expected == lr.DJANGO:
+        assert status == 299 and called == {}
+    else:
+        assert status == 200
+        assert list(called) == [expected.handler]
+        assert called[expected.handler][0][0]["path"] == event_path
+
+
+@pytest.mark.parametrize(
+    "raw", [b"/ceramic-cache/weights\n", b"/account/no\x00nce", b"/x\x7f"]
+)
+async def test_control_characters_in_the_path_are_400(raw):
+    router, handlers, django = make_router(PUB)
+    status, headers, body = await asgi_call(
+        router, "GET", "/", raw_path=raw, headers=[("Host", HOST)]
+    )
+    assert status == 400
+    assert dict(headers)["content-type"] == "text/html"
+    assert b"<h1>400 Bad Request</h1>" in body
+    assert django.scopes == [] and not any(s.calls for s in handlers.values())
+
+
+def test_glob_is_anchored_at_both_ends():
+    rule = lr.Rule(1, "/a/*/b", lr.DJANGO)
+    assert rule.matches("GET", "/a/x/b", "h")
+    assert not rule.matches("GET", "/a/x/b\n", "h")
+    assert not rule.matches("GET", "/a/x/bc", "h")
+    assert not rule.matches("GET", "x/a/x/b", "h")
+    host_rule = lr.Rule(1, "/*", lr.DJANGO, host="*.passport.xyz")
+    assert not host_rule.matches("GET", "/", "api.passport.xyz\n")
+
+
+###########################################################
+# Concurrency, timeouts and the queue
+###########################################################
+
+# Timeouts well clear of the tests' waits; the timeout tests use their own.
+SLOW = lr.LambdaTarget("slow-fn", "l-slow", "test.slow.handler", 30, 128)
+FAST = lr.LambdaTarget("fast-fn", "l-fast", "test.fast.handler", 30, 128)
+
+
+class Gate:
+    """A handler that blocks until released, and records when it ran."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        self.entered = 0
+        self.remaining_ms = []
+        self.lock = threading.Lock()
+
+    def __call__(self, event, context):
+        with self.lock:
+            self.entered += 1
+        self.remaining_ms.append(context.get_remaining_time_in_millis())
+        self.release.wait(10)
+        return {"statusCode": 200, "headers": {}, "body": "slow"}
+
+
+def fast(event, context):
+    return {"statusCode": 200, "headers": {}, "body": "fast"}
+
+
+def make_test_router(pool, slow, slow_target=SLOW):
+    rules = [
+        lr.Rule(1, "/slow", slow_target, ("GET",)),
+        lr.Rule(2, "/fast", FAST, ("GET",)),
+    ]
+    django = FakeDjango()
+    handlers = {slow_target.handler: slow, FAST.handler: fast}
+    return lr.LambdaRouter(rules, django, handlers, pool=pool)
+
+
+async def wait_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out waiting"
+        await asyncio.sleep(0.01)
+
+
+async def test_slow_handlers_do_not_block_a_fast_route_within_the_pool():
+    gate = Gate()
+    router = make_test_router(make_pool(threads=3, queue_size=4), gate)
+    slow = [asyncio.create_task(asgi_call(router, "GET", "/slow")) for _ in range(2)]
+    try:
+        await wait_until(lambda: gate.entered == 2)
+        started = time.monotonic()
+        assert await asgi_call(router, "GET", "/fast") == (
+            200,
+            [("content-length", "4")],
+            b"fast",
+        )
+        assert time.monotonic() - started < 0.5
+        assert not any(task.done() for task in slow)
+    finally:
+        gate.release.set()
+    assert [(await task)[2] for task in slow] == [b"slow", b"slow"]
+
+
+async def test_a_call_waits_for_a_thread_when_the_pool_is_busy():
+    gate = Gate()
+    router = make_test_router(make_pool(threads=2, queue_size=4), gate)
+    slow = [asyncio.create_task(asgi_call(router, "GET", "/slow")) for _ in range(2)]
+    await wait_until(lambda: gate.entered == 2)
+    queued = asyncio.create_task(asgi_call(router, "GET", "/fast"))
+    await asyncio.sleep(0.2)
+    assert not queued.done()
+    gate.release.set()
+    assert (await queued)[2] == b"fast"
+    await asyncio.gather(*slow)
+
+
+async def test_full_queue_is_503():
+    gate = Gate()
+    pool = make_pool(threads=1, queue_size=1)
+    router = make_test_router(pool, gate)
+    running = asyncio.create_task(asgi_call(router, "GET", "/slow"))
+    await wait_until(lambda: gate.entered == 1)
+    queued = asyncio.create_task(asgi_call(router, "GET", "/fast"))
+    await wait_until(lambda: pool.stats()["queued"] == 1)
+
+    status, headers, body = await asgi_call(router, "GET", "/fast")
+    assert status == 503
+    assert dict(headers)["content-type"] == "text/html"
+    assert b"<h1>503 Service Temporarily Unavailable</h1>" in body
+
+    gate.release.set()
+    assert (await running)[0] == 200
+    assert (await queued)[0] == 200
+    assert (await asgi_call(router, "GET", "/fast"))[0] == 200
+
+
+async def test_timeout_is_502_and_a_new_thread_takes_over():
+    gate = Gate()
+    target = lr.LambdaTarget("slow-fn", "l-slow", "test.slow.handler", 0.3, 128)
+    pool = make_pool(threads=1, queue_size=2, max_abandoned=2)
+    router = make_test_router(pool, gate, target)
+    try:
+        started = time.monotonic()
+        status, headers, body = await asgi_call(router, "GET", "/slow")
+        assert status == 502
+        assert dict(headers)["content-type"] == "text/html"
+        assert b"<h1>502 Bad Gateway</h1>" in body
+        assert 0.3 <= time.monotonic() - started < 2
+        assert pool.stats() == {
+            "threads": 2,
+            "queued": 0,
+            "abandoned": 1,
+            "exhausted": False,
+        }
+        # The pool still has a thread for other calls
+        assert (await asgi_call(router, "GET", "/fast"))[2] == b"fast"
+    finally:
+        gate.release.set()
+    # The abandoned thread retires once its call returns
+    await wait_until(lambda: pool.stats()["threads"] == 1)
+    assert pool.stats()["abandoned"] == 0
+    assert (await asgi_call(router, "GET", "/fast"))[2] == b"fast"
+
+
+async def test_too_many_stuck_threads_replace_the_worker():
+    gate = Gate()
+    exhausted = []
+    target = lr.LambdaTarget("slow-fn", "l-slow", "test.slow.handler", 0.2, 128)
+    pool = make_pool(
+        threads=2,
+        queue_size=2,
+        max_abandoned=2,
+        on_exhausted=lambda: exhausted.append(1),
+    )
+    router = make_test_router(pool, gate, target)
+    try:
+        results = await asyncio.gather(
+            asgi_call(router, "GET", "/slow"), asgi_call(router, "GET", "/slow")
+        )
+        assert [r[0] for r in results] == [502, 502]
+        assert exhausted == [1]
+        assert pool.stats()["exhausted"]
+        # No more Lambda calls in this worker; Django still answers
+        assert (await asgi_call(router, "GET", "/fast"))[0] == 503
+        assert (await asgi_call(router, "GET", "/other"))[0] == 299
+    finally:
+        gate.release.set()
+    await wait_until(lambda: pool.stats()["abandoned"] == 0)
+    assert exhausted == [1]
+
+
+async def test_deadline_starts_when_the_call_starts():
+    first, second = Gate(), Gate()
+    target = lr.LambdaTarget("short-fn", "l-short", "test.short.handler", 0.5, 128)
+    pool = make_pool(threads=1, queue_size=2)
+    rules = [lr.Rule(1, "/a", target, ("GET",)), lr.Rule(2, "/b", SLOW, ("GET",))]
+    router = lr.LambdaRouter(
+        rules, FakeDjango(), {target.handler: second, SLOW.handler: first}, pool=pool
+    )
+    blocker = asyncio.create_task(asgi_call(router, "GET", "/b"))
+    await wait_until(lambda: first.entered == 1)
+    queued = asyncio.create_task(asgi_call(router, "GET", "/a"))
+    # Longer in the queue than the function's whole timeout
+    await asyncio.sleep(0.6)
+    first.release.set()
+    await wait_until(lambda: second.entered == 1)
+    await asyncio.sleep(0.1)
+    second.release.set()
+    assert (await queued)[0] == 200
+    assert second.remaining_ms[0] > 400
+    await blocker
+
+
+async def test_client_gone_while_queued_skips_the_handler():
+    gate = Gate()
+    spy = Spy()
+    pool = make_pool(threads=1, queue_size=2)
+    rules = [lr.Rule(1, "/slow", SLOW, ("GET",)), lr.Rule(2, "/fast", FAST, ("GET",))]
+    router = lr.LambdaRouter(
+        rules, FakeDjango(), {SLOW.handler: gate, FAST.handler: spy}, pool=pool
+    )
+    running = asyncio.create_task(asgi_call(router, "GET", "/slow"))
+    await wait_until(lambda: gate.entered == 1)
+    gone = asyncio.Event()
+    queued = asyncio.create_task(asgi_call(router, "GET", "/fast", disconnect=gone))
+    await wait_until(lambda: pool.stats()["queued"] == 1)
+    gone.set()
+    await asyncio.sleep(0.05)
+    gate.release.set()
+    assert await queued is None
+    assert spy.calls == []
+    await running
+    # The thread is free for the next call
+    assert (await asgi_call(router, "GET", "/fast"))[0] == 200
+
+
+async def test_context_does_not_carry_over_between_calls():
+    seen = []
+
+    def first(event, context):
+        bind_contextvars(leaked="yes")
+        return {"statusCode": 200, "headers": {}, "body": ""}
+
+    def second(event, context):
+        seen.append(dict(get_contextvars()))
+        return {"statusCode": 200, "headers": {}, "body": ""}
+
+    # One thread, so both calls run on it
+    router, _, _ = make_router(
+        PUB,
+        {lr.CC_WEIGHTS.handler: first, lr.CC_STAMP_GET.handler: second},
+        pool=make_pool(threads=1),
+    )
+    await asgi_call(router, "GET", "/ceramic-cache/weights")
+    await asgi_call(router, "GET", "/ceramic-cache/stamp")
+    assert seen == [{}]
+
+
+def test_pool_settings_from_environment(monkeypatch):
+    for name in (
+        "LAMBDA_ROUTER_THREADS",
+        "LAMBDA_ROUTER_QUEUE",
+        "LAMBDA_ROUTER_MAX_ABANDONED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    pool = lr.HandlerPool.from_env()
+    assert (pool.threads, pool.queue_size, pool.max_abandoned) == (8, 32, 4)
+
+    monkeypatch.setenv("LAMBDA_ROUTER_THREADS", "3")
+    monkeypatch.setenv("LAMBDA_ROUTER_QUEUE", "5")
+    monkeypatch.setenv("LAMBDA_ROUTER_MAX_ABANDONED", "2")
+    pool = lr.HandlerPool.from_env()
+    assert (pool.threads, pool.queue_size, pool.max_abandoned) == (3, 5, 2)
+
+    monkeypatch.setenv("LAMBDA_ROUTER_QUEUE", "0")
+    with pytest.raises(ValueError):
+        lr.HandlerPool.from_env()

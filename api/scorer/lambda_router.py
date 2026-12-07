@@ -11,6 +11,11 @@ request goes to the normal Django ASGI application.
 Use `scorer.lambda_router:public_application` for the service behind the
 public load balancer and `scorer.lambda_router:internal_application` for the
 service behind the internal one. `scorer.asgi:application` is unchanged.
+
+On AWS every call gets a Lambda instance of its own and is cut off at the
+function's timeout. Here handlers run on a bounded pool of threads in the
+worker process (see HandlerPool): a call past its timeout gets the ALB's 502,
+and a request that finds the pool and its queue full gets a 503.
 """
 
 import asyncio
@@ -18,13 +23,16 @@ import base64
 import importlib
 import json
 import os
+import queue
 import re
+import signal
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Union
+
+from structlog.contextvars import clear_contextvars
 
 # isort: off
 # Django has to be set up, exactly as scorer.asgi does it for ECS, before
@@ -76,17 +84,18 @@ class Rule:
     def matches(self, method: str, path: str, host: str) -> bool:
         if self.methods and method not in self.methods:
             return False
-        if self._host_re is not None and not self._host_re.match(host):
+        if self._host_re is not None and not self._host_re.fullmatch(host):
             return False
-        return bool(self._path_re.match(path))
+        return bool(self._path_re.fullmatch(path))
 
 
 def _glob(pattern: str, flags) -> re.Pattern:
     # ALB wildcards: `*` is zero or more characters (including `/`), `?` is one.
+    # Always used with fullmatch: `$` would also match before a final newline.
     regex = "".join(
         ".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern
     )
-    return re.compile(f"^{regex}$", flags | re.DOTALL)
+    return re.compile(regex, flags | re.DOTALL)
 
 
 # Lambda functions as defined in infra (name, target group, handler, timeout, memory)
@@ -311,10 +320,24 @@ def _encode_body(body: bytes, headers: dict) -> tuple:
     return base64.b64encode(body).decode("ascii"), True
 
 
+def request_path(scope) -> str:
+    """
+    The path as the client sent it, still percent-encoded. Rules are matched
+    against it and it is the event's `path`, so a handler sees exactly the
+    path that selected it. AWS documents that rules are evaluated after "URI
+    normalization" without saying what that does, so encoded characters are
+    left as they are rather than guessed at.
+    """
+    raw_path = scope.get("raw_path")
+    return raw_path.decode("latin-1") if raw_path else scope["path"]
+
+
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def build_event(scope, body: bytes, target: LambdaTarget) -> dict:
     headers = _headers_dict(scope)
-    raw_path = scope.get("raw_path")
-    path = raw_path.decode("latin-1") if raw_path else scope["path"]
+    path = request_path(scope)
     encoded_body, is_base64 = _encode_body(body, headers)
     return {
         "requestContext": {
@@ -456,32 +479,272 @@ def _init_handler_thread():
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 
-_executor_lock = threading.Lock()
-_executor: Optional[ThreadPoolExecutor] = None
-
-
-def handler_executor() -> ThreadPoolExecutor:
-    """
-    Threads that run Lambda handlers, one request at a time each.
-
-    LAMBDA_ROUTER_THREADS (default 1) sets how many handlers a process runs at
-    once. Each thread keeps its own DB connection and event loop between
-    calls, like a warm Lambda instance.
-    """
-    global _executor
-    with _executor_lock:
-        if _executor is None:
-            _executor = ThreadPoolExecutor(
-                max_workers=int(os.environ.get("LAMBDA_ROUTER_THREADS", "1")),
-                thread_name_prefix="lambda-handler",
-                initializer=_init_handler_thread,
-            )
-        return _executor
-
-
 def invoke_handler(handler: Callable, event: dict, context: LambdaContext):
     """Run a handler the way the Lambda runtime does. Call it on a handler thread."""
+    # Handlers bind request_id and status to structlog's context; a thread
+    # serves many functions, so nothing may carry over from its last call.
+    clear_contextvars()
     return handler(event, context)
+
+
+class PoolFull(Exception):
+    pass
+
+
+class PoolExhausted(Exception):
+    pass
+
+
+_QUEUED, _RUNNING, _FINISHED, _ABANDONED, _SKIPPED = range(5)
+
+
+class _Job:
+    """
+    One call for a handler thread. `started` resolves with True when the call
+    starts, or False if it is skipped; `done` resolves with
+    (result, exception). From an event loop they are futures of that loop;
+    otherwise `wait()` blocks until the call is done.
+    """
+
+    def __init__(self, call: Callable, client_gone: threading.Event, loop=None):
+        self.call = call
+        self.client_gone = client_gone
+        self.state = _QUEUED
+        self.loop = loop
+        if loop is not None:
+            self.started = loop.create_future()
+            self.done = loop.create_future()
+        else:
+            self._finished = threading.Event()
+            self._outcome = None
+
+    def resolve_started(self, started: bool):
+        if self.loop is not None:
+            self._resolve(self.started, started)
+        elif not started:
+            self.resolve_done((None, None))
+
+    def resolve_done(self, outcome):
+        if self.loop is not None:
+            self._resolve(self.done, outcome)
+        else:
+            self._outcome = outcome
+            self._finished.set()
+
+    def _resolve(self, future, value):
+        def _set():
+            if not future.done():
+                future.set_result(value)
+
+        try:
+            self.loop.call_soon_threadsafe(_set)
+        except RuntimeError:
+            pass  # the request's event loop is gone
+
+    def wait(self):
+        self._finished.wait()
+        return self._outcome
+
+
+class HandlerPool:
+    """
+    Threads that run Lambda handlers, one call at a time each, like warm
+    Lambda instances: a thread keeps its own event loop and DB connection.
+
+    At most `threads` calls run at once and at most `queue_size` wait; a
+    request beyond that is refused (503) rather than queued without bound.
+
+    A call that outlives its function's timeout is answered with a 502 and
+    abandoned: a thread can't be stopped, so it keeps running, and another
+    thread takes its place. When `max_abandoned` threads are stuck at once the
+    pool refuses new calls from then on and `on_exhausted` runs, which by
+    default stops this worker process so that a fresh one replaces it. Calls
+    already queued still run. Handler threads are daemon threads, so a stuck
+    one does not hold up the exit.
+
+    Threads are started on first use, never at import, so that a server that
+    imports the app before forking its workers gets threads in each worker.
+    """
+
+    def __init__(
+        self,
+        threads: int,
+        queue_size: int,
+        max_abandoned: int,
+        on_exhausted: Optional[Callable[[], None]] = None,
+    ):
+        if threads < 1 or queue_size < 1 or max_abandoned < 1:
+            raise ValueError("threads, queue_size and max_abandoned must be >= 1")
+        self.threads = threads
+        self.queue_size = queue_size
+        self.max_abandoned = max_abandoned
+        self.on_exhausted = on_exhausted or _replace_worker
+        self._lock = threading.Lock()
+        self._jobs: queue.Queue = queue.Queue(maxsize=queue_size)
+        self._started = False
+        self._live_threads = 0
+        self.abandoned = 0
+        self.exhausted = False
+
+    @classmethod
+    def from_env(cls) -> "HandlerPool":
+        return cls(
+            threads=int(os.environ.get("LAMBDA_ROUTER_THREADS", "8")),
+            queue_size=int(os.environ.get("LAMBDA_ROUTER_QUEUE", "32")),
+            max_abandoned=int(os.environ.get("LAMBDA_ROUTER_MAX_ABANDONED", "4")),
+        )
+
+    def _start_thread(self):
+        self._live_threads += 1
+        threading.Thread(target=self._work, name="lambda-handler", daemon=True).start()
+
+    def _ensure_started(self):
+        if not self._started:
+            self._started = True
+            for _ in range(self.threads):
+                self._start_thread()
+
+    def submit(self, call: Callable, client_gone: threading.Event) -> _Job:
+        """Queue `call` to run on a handler thread. Call from an event loop."""
+        job = _Job(call, client_gone, asyncio.get_running_loop())
+        with self._lock:
+            if self.exhausted:
+                raise PoolExhausted()
+            self._ensure_started()
+            try:
+                self._jobs.put_nowait(job)
+            except queue.Full:
+                raise PoolFull() from None
+        return job
+
+    def cancel(self, job: _Job):
+        """Skip `job` if it hasn't started (its request was cancelled)."""
+        with self._lock:
+            if job.state == _QUEUED:
+                job.state = _SKIPPED
+
+    def abandon(self, job: _Job) -> bool:
+        """
+        Give up on a running job. Returns False if it has already finished, in
+        which case its result is (or is about to be) in `job.done`.
+        """
+        with self._lock:
+            if job.state != _RUNNING:
+                return False
+            job.state = _ABANDONED
+            self.abandoned += 1
+            self._start_thread()
+            first_time_exhausted = (
+                self.abandoned >= self.max_abandoned and not self.exhausted
+            )
+            if first_time_exhausted:
+                self.exhausted = True
+        if first_time_exhausted:
+            log.error(
+                "%d Lambda handler threads are stuck past their timeout; replacing this worker",
+                self.abandoned,
+            )
+            self.on_exhausted()
+        return True
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {
+                "threads": self._live_threads,
+                "queued": self._jobs.qsize(),
+                "abandoned": self.abandoned,
+                "exhausted": self.exhausted,
+            }
+
+    def _work(self):
+        _init_handler_thread()
+        try:
+            while True:
+                job = self._jobs.get()
+                if job is None:
+                    return
+                if not self._run(job):
+                    return
+        finally:
+            # Imported here: Django is set up by the time a handler runs.
+            from django.db import connections
+
+            connections.close_all()
+            with self._lock:
+                self._live_threads -= 1
+
+    def _run(self, job: _Job) -> bool:
+        """Run one job. Returns False if this thread should retire."""
+        with self._lock:
+            # A client that went away while queued gets no call, as one that
+            # goes away before its body is read.
+            if job.state != _QUEUED or job.client_gone.is_set():
+                job.state = _SKIPPED
+            else:
+                job.state = _RUNNING
+        if job.state == _SKIPPED:
+            job.resolve_started(False)
+            return True
+
+        job.resolve_started(True)
+        try:
+            outcome = (job.call(), None)
+        except (
+            BaseException
+        ) as exc:  # as on Lambda, even SystemExit fails only the call
+            outcome = (None, exc)
+
+        with self._lock:
+            if job.state == _ABANDONED:
+                self.abandoned -= 1
+                # A replacement thread was started when this one was abandoned.
+                return False
+            job.state = _FINISHED
+        job.resolve_done(outcome)
+        return True
+
+    def call(self, fn: Callable, *args):
+        """Run `fn` on a handler thread and wait for it, from synchronous code."""
+        job = _Job(lambda: fn(*args), threading.Event())
+        with self._lock:
+            self._ensure_started()
+        self._jobs.put(job)
+        value, exc = job.wait()
+        if exc is not None:
+            raise exc
+        return value
+
+    def shutdown(self):
+        """Stop idle threads once the queue drains. For tests."""
+        with self._lock:
+            count = self._live_threads if self._started else 0
+        for _ in range(count):
+            self._jobs.put(None)
+
+
+def _replace_worker():
+    # gunicorn's and uvicorn's graceful shutdown on SIGTERM: in-flight
+    # requests finish, then the process exits. gunicorn starts a new worker in
+    # its place; a single uvicorn process exits and Cloud Run starts a new
+    # instance.
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+_default_pool_lock = threading.Lock()
+_default_pool: Optional[HandlerPool] = None
+
+
+def default_pool() -> HandlerPool:
+    """
+    The process's handler pool, configured by LAMBDA_ROUTER_THREADS (default
+    8), LAMBDA_ROUTER_QUEUE (default 32) and LAMBDA_ROUTER_MAX_ABANDONED
+    (default 4).
+    """
+    global _default_pool
+    with _default_pool_lock:
+        if _default_pool is None:
+            _default_pool = HandlerPool.from_env()
+        return _default_pool
 
 
 ###########################################################
@@ -520,20 +783,40 @@ async def _send(send, response: HttpResponse):
     await send({"type": "http.response.body", "body": response.body})
 
 
+async def _watch_disconnect(receive, client_gone: threading.Event):
+    # Once the body is read, receive() returns only when the client goes away
+    # or the response is complete.
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            client_gone.set()
+            return
+
+
 class LambdaRouter:
-    def __init__(self, rules, django_app, handlers: dict):
+    def __init__(self, rules, django_app, handlers: dict, pool=None):
         self.rules = rules
         self.django_app = django_app
         self.handlers = handlers
+        self._pool = pool
+
+    @property
+    def pool(self) -> HandlerPool:
+        return self._pool or default_pool()
 
     def route(self, scope) -> Optional[Rule]:
         host = _headers_dict(scope).get("host", "")
         host = re.sub(r":\d+$", "", host)
-        return match_rule(self.rules, scope["method"], scope["path"], host)
+        return match_rule(self.rules, scope["method"], request_path(scope), host)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.django_app(scope, receive, send)
+
+        # ALB path patterns exclude control characters (0x00-0x1f, 0x7f), so
+        # no rule could match such a path: refuse it rather than pass it on.
+        if _CONTROL_CHARACTERS.search(request_path(scope)):
+            return await _send(send, alb_error(400, "Bad Request"))
 
         rule = self.route(scope)
         if rule is None or rule.target == DJANGO:
@@ -559,18 +842,65 @@ class LambdaRouter:
             return await _send(send, alb_error(413, "Request Entity Too Large"))
 
         event = build_event(scope, body, target)
-        context = LambdaContext(target, request_id_from_headers(event["headers"]))
+        request_id = request_id_from_headers(event["headers"])
         handler = self.handlers[target.handler]
-        loop = asyncio.get_running_loop()
-        try:
-            result = await loop.run_in_executor(
-                handler_executor(), invoke_handler, handler, event, context
-            )
-        except Exception:
-            log.exception("Lambda handler %s raised", target.function_name)
-            return await _send(send, alb_error(502, "Bad Gateway"))
 
-        await _send(send, translate_response(result))
+        def call():
+            # Built on the handler thread, so the deadline that
+            # get_remaining_time_in_millis() reports starts with the call.
+            return invoke_handler(handler, event, LambdaContext(target, request_id))
+
+        client_gone = threading.Event()
+        watcher = asyncio.ensure_future(_watch_disconnect(receive, client_gone))
+        try:
+            response = await self._run(target, call, client_gone)
+        finally:
+            watcher.cancel()
+        if response is not None:
+            await _send(send, response)
+
+    async def _run(self, target: LambdaTarget, call, client_gone):
+        pool = self.pool
+        try:
+            job = pool.submit(call, client_gone)
+        except (PoolFull, PoolExhausted) as exc:
+            log.warning(
+                "No Lambda handler thread for %s (%s): %s",
+                target.function_name,
+                type(exc).__name__,
+                pool.stats(),
+            )
+            return alb_error(503, "Service Temporarily Unavailable")
+
+        try:
+            if not await job.started:
+                return None  # the client went away while the call was queued
+            # Timed from when the call starts, not from when it was queued.
+            try:
+                result, exc = await asyncio.wait_for(
+                    asyncio.shield(job.done), target.timeout_seconds
+                )
+            except asyncio.TimeoutError:
+                if pool.abandon(job):
+                    log.error(
+                        "Lambda handler %s timed out after %ss",
+                        target.function_name,
+                        target.timeout_seconds,
+                    )
+                    return alb_error(502, "Bad Gateway")
+                result, exc = await job.done
+        except asyncio.CancelledError:
+            pool.cancel(job)
+            raise
+
+        if exc is not None:
+            log.error(
+                "Lambda handler %s raised",
+                target.function_name,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+            return alb_error(502, "Bad Gateway")
+        return translate_response(result)
 
 
 _handlers = _load_handlers()

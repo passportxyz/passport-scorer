@@ -4,10 +4,13 @@ Parity between the router and the Lambda handlers.
 For each route the HTTP response served through scorer.lambda_router must be
 the response the ALB would build from the handler's result when the handler is
 invoked with the equivalent ALB event, and the event the router builds must be
-that ALB event. Both calls run on the router's handler thread.
+that ALB event. Both calls run on the same single handler thread.
 """
 
+import asyncio
 import json
+import threading
+import time
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -27,7 +30,7 @@ from scorer.test.conftest import (  # noqa: F401
     ui_scorer,
     weight_config,
 )
-from scorer.test.lambda_router_helpers import asgi_call, run_on_handler_thread
+from scorer.test.lambda_router_helpers import asgi_call
 from v2.aws_lambdas.tests.test_models_score_lambda import mock_post_response
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -36,10 +39,20 @@ ADDRESS = "0x06e3c221011767fe816d0b8f5b16253e43e4af7d"
 TRACE = "105445aa7843bc8bf206b12000100000"
 
 
+# One thread, so that the connection closed after each test is the only one
+# the handlers opened.
+POOL = lr.HandlerPool(
+    threads=1,
+    queue_size=4,
+    max_abandoned=1,
+    on_exhausted=lambda: pytest.fail("a handler timed out"),
+)
+
+
 @pytest.fixture(autouse=True)
 def close_handler_thread_connections():
     yield
-    run_on_handler_thread(connections.close_all)
+    POOL.call(connections.close_all)
 
 
 def alb_event(target, method, path, headers, query=None, body="", b64=False):
@@ -94,7 +107,10 @@ async def assert_parity(
         return real_handler(event, context)
 
     router = lr.LambdaRouter(
-        app.rules, app.django_app, {**app.handlers, target.handler: recorder}
+        app.rules,
+        app.django_app,
+        {**app.handlers, target.handler: recorder},
+        pool=POOL,
     )
 
     rows_before = await _rows()
@@ -103,7 +119,7 @@ async def assert_parity(
 
     assert captured == [expected_event]
 
-    direct = run_on_handler_thread(
+    direct = POOL.call(
         lr.invoke_handler,
         real_handler,
         deepcopy(expected_event),
@@ -449,3 +465,61 @@ async def test_embed_add_stamps_bad_body():
     )
     assert status == 400
     assert "detail" in json.loads(response_body)
+
+
+async def test_real_handlers_run_concurrently():
+    """
+    Many nonce requests at once on an 8-thread pool: every one is served from
+    the database, and the calls run side by side on several threads.
+    """
+    pool = lr.HandlerPool(
+        threads=8,
+        queue_size=64,
+        max_abandoned=1,
+        on_exhausted=lambda: pytest.fail("a handler timed out"),
+    )
+    real_handler = lr.public_application.handlers[lr.APP_API_NONCE.handler]
+    lock = threading.Lock()
+    seen = {"threads": set(), "running": 0, "peak": 0}
+
+    def recorder(event, context):
+        with lock:
+            seen["threads"].add(threading.get_ident())
+            seen["running"] += 1
+            seen["peak"] = max(seen["peak"], seen["running"])
+        try:
+            time.sleep(0.05)
+            return real_handler(event, context)
+        finally:
+            with lock:
+                seen["running"] -= 1
+
+    router = lr.LambdaRouter(
+        lr.PUBLIC_RULES,
+        lr.public_application.django_app,
+        {**lr.public_application.handlers, lr.APP_API_NONCE.handler: recorder},
+        pool=pool,
+    )
+    try:
+        responses = await asyncio.gather(
+            *[
+                asgi_call(
+                    router,
+                    "GET",
+                    "/account/nonce",
+                    headers=[("host", "api.passport.xyz")],
+                )
+                for _ in range(40)
+            ]
+        )
+    finally:
+        # Each thread closes its database connection as it stops.
+        pool.shutdown()
+        deadline = time.monotonic() + 10
+        while pool.stats()["threads"] and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+    assert pool.stats()["threads"] == 0
+    assert [status for status, _, _ in responses] == [200] * 40
+    assert len({json.loads(body)["nonce"] for _, _, body in responses}) == 40
+    assert len(seen["threads"]) > 1
+    assert seen["peak"] > 1
