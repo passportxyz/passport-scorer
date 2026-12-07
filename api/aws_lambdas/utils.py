@@ -101,6 +101,7 @@ from ninja_jwt.exceptions import InvalidToken  # noqa: E402
 from structlog.contextvars import bind_contextvars  # noqa: E402
 
 from aws_lambdas.exceptions import InvalidRequest  # noqa: E402
+from aws_lambdas.redact import redact_event  # noqa: E402
 from registry.api.utils import (
     ApiKey,
     check_rate_limit,
@@ -177,7 +178,7 @@ def with_request_exception_handling(func):
         try:
             bind_contextvars(request_id=context.aws_request_id)
 
-            logger.info("Received event: %s", event)
+            logger.info("Received event: %s", redact_event(event))
 
             return func(event, context, *args)
         except Exception as e:
@@ -247,7 +248,7 @@ def with_api_request_exception_handling(func):
             # sensitive data and log the event
             bind_contextvars(request_id=context.aws_request_id)
             sensitive_data, event = strip_event(_event)
-            logger.info("Received event: %s", event)
+            logger.info("Received event: %s", redact_event(event))
 
             # Authenticate the API request
             api_key = sensitive_data.get("x-api-key", "")

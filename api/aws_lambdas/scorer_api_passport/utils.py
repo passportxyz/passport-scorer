@@ -4,6 +4,7 @@ This module provides utils to manage Passport API requests in AWS Lambda.
 
 import json
 
+from aws_lambdas.redact import redact_event
 from aws_lambdas.utils import *
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,6 @@ def authenticate_and_get_address(event) -> str:
 
 
 def get_token_from_event(event) -> str:
-    logger.info("headers %s" % json.dumps(event.get("headers", {})))
+    logger.info("headers %s", json.dumps(redact_event(event).get("headers") or {}))
 
     return event.get("headers", {}).get("authorization", "").split(" ")[-1]
