@@ -4,6 +4,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.test import Client
 
 from account.models import (
     Account,
@@ -100,6 +101,16 @@ def test_seeds_what_the_system_tests_need(staging_env, fresh_db):
     assert credential.platform.platform_type == "DEVEL"
 
     assert AddressList.objects.filter(name="Test1").exists()
+
+    # The account UI routes the system tests call.
+    response = Client().get("/account/customization/customization/")
+    assert response.status_code == 200
+    assert response.json()["key"] == "customization"
+    response = Client().get(
+        "/account/customization/credential/" + PROVIDER_ID.replace("#", "%23")
+    )
+    assert response.status_code == 200
+    assert response.json()["ruleset"]["name"] == "PassportContributor"
 
     # The printed key authenticates as the seeded key.
     key = output.strip().splitlines()[-1]
