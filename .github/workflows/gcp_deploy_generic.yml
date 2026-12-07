@@ -119,8 +119,8 @@ jobs:
           GH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
           SCORER_API_IMAGE: ${{ steps.build.outputs.scorer_api }}
           INDEXER_IMAGE: ${{ steps.build.outputs.indexer }}
-          # Covers the scorer-api run's migration and its two applies.
-          CORE_INFRA_TIMEOUT_SECONDS: "9000"
+          # Past the scorer-api run's 150 minutes (a migration between two applies), with room to queue.
+          CORE_INFRA_TIMEOUT_SECONDS: "10800"
         run: |
           s=.github/scripts/core-infra.sh
           runs=()
