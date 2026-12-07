@@ -29,6 +29,7 @@ from account.models import (
 )
 from account.siwe_validation import validate_siwe_domain, validate_siwe_expiration
 from internal.api_key import internal_api_key
+from registry.exceptions import NotFoundApiException
 from scorer_weighted.models import (
     BinaryWeightedScorer,
     WeightedScorer,
@@ -820,7 +821,7 @@ def get_account_customization(request, dashboard_path: str):
         )
 
     except Customization.DoesNotExist:
-        raise APIException("Customization not found", status.HTTP_404_NOT_FOUND)
+        raise NotFoundApiException("Customization not found")
 
 
 def handle_check_allow_list(list: str, address: str):
