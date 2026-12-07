@@ -20,6 +20,11 @@ on:
         type: boolean
         required: false
         default: true
+      skip_approval:
+        description: "Deploy without waiting for the environment's reviewers (staging auto-deploys on merge)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   id-token: write
@@ -310,7 +315,7 @@ jobs:
   deploy_confirm:
     name: Review Approval Pending
     needs: [check_migrations, deploy_preview]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && !inputs.skip_approval }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
@@ -322,6 +327,7 @@ jobs:
   push-app-to-s3:
     name: Push App
     needs: [build-app, deploy_confirm, deploy_backends]
+    if: ${{ !cancelled() && !failure() && needs.deploy_backends.result == 'success' }}
     uses: ./.github/workflows/sync_to_s3_generic_push_app.yml
     secrets: inherit
     with:
@@ -337,9 +343,12 @@ jobs:
         docker-lambda,
         docker-verifier,
         build-rust-scorer,
+        check_migrations,
         deploy_preview,
         deploy_confirm,
       ]
+    # deploy_confirm is skipped when skip_approval is set; every other need must succeed.
+    if: ${{ !cancelled() && !failure() && needs.build-rust-scorer.result == 'success' && (needs.deploy_confirm.result == 'success' || inputs.skip_approval) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -380,6 +389,29 @@ jobs:
         with:
           name: rust-scorer-${{ inputs.docker_tag }}.zip
           path: ./rust-scorer-artifact/
+      # Staging's database is migrated before Pulumi moves the services onto
+      # the new image. Production is left alone: its migrate runs on GCP, and only
+      # when GCP_DEPLOY_ENABLED is set (see the release workflow).
+      # The script comes from the workflow's own revision; the commit being
+      # deployed may predate it.
+      - name: Check out the migrate script
+        if: ${{ inputs.environment == 'staging' }}
+        uses: actions/checkout@v4
+        with:
+          path: ci-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Configure AWS credentials for the migrate task
+        if: ${{ inputs.environment == 'staging' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::515520736917:role/pulumi-ci-passport-scorer-staging
+          aws-region: us-west-2
+      - name: Migrate the staging database
+        if: ${{ inputs.environment == 'staging' }}
+        env:
+          DOCKER_TAG: ${{ inputs.docker_tag }}
+        run: ci-scripts/.github/scripts/ecs-migrate.sh scorer-api-default-1 "$DOCKER_TAG"
       - name: Deploy Review
         uses: passportxyz/gh-workflows/.github/actions/deploy_to_aws@v4
         with:
