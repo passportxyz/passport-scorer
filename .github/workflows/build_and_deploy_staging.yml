@@ -1,7 +1,7 @@
 name: Build and Deploy API to Staging
 on:
-  # A merge that touches what this workflow builds or deploys goes to staging
-  # without waiting for approval; production stays on the release workflow.
+  # A merge that touches what this workflow builds or deploys starts a staging
+  # deploy, which waits for approval; production stays on the release workflow.
   push:
     branches: [main]
     paths:
@@ -80,7 +80,6 @@ jobs:
       refspec: ${{ needs.ref.outputs.refspec }}
       docker_tag: ${{ needs.ref.outputs.docker_tag }}
       environment: staging
-      skip_approval: ${{ github.event_name == 'push' }}
     secrets: inherit
 
   # Staging on GCP too, once AWS staging has it. Nothing waits on this job;

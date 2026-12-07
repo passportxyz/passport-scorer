@@ -20,11 +20,6 @@ on:
         type: boolean
         required: false
         default: true
-      skip_approval:
-        description: "Deploy without waiting for the environment's reviewers (staging auto-deploys on merge)"
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   id-token: write
@@ -315,7 +310,7 @@ jobs:
   deploy_confirm:
     name: Review Approval Pending
     needs: [check_migrations, deploy_preview]
-    if: ${{ !cancelled() && !failure() && !inputs.skip_approval }}
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
@@ -327,7 +322,6 @@ jobs:
   push-app-to-s3:
     name: Push App
     needs: [build-app, deploy_confirm, deploy_backends]
-    if: ${{ !cancelled() && !failure() && needs.deploy_backends.result == 'success' }}
     uses: ./.github/workflows/sync_to_s3_generic_push_app.yml
     secrets: inherit
     with:
@@ -343,12 +337,9 @@ jobs:
         docker-lambda,
         docker-verifier,
         build-rust-scorer,
-        check_migrations,
         deploy_preview,
         deploy_confirm,
       ]
-    # deploy_confirm is skipped when skip_approval is set; every other need must succeed.
-    if: ${{ !cancelled() && !failure() && needs.build-rust-scorer.result == 'success' && (needs.deploy_confirm.result == 'success' || inputs.skip_approval) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
