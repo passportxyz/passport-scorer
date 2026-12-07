@@ -49,10 +49,8 @@ jobs:
 
       - name: Install poetry
         run: |
-          pip3 install pipx
-          pipx ensurepath
-          pipx install poetry
-          pipx inject poetry poetry-plugin-export
+          python3 -m pip install --user poetry poetry-plugin-export
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Generate requirements.txt
         working-directory: ./api
@@ -125,10 +123,8 @@ jobs:
 
       - name: Install poetry
         run: |
-          pip3 install pipx
-          pipx ensurepath
-          pipx install poetry
-          pipx inject poetry poetry-plugin-export
+          python3 -m pip install --user poetry poetry-plugin-export
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Generate requirements.txt
         working-directory: ./api
