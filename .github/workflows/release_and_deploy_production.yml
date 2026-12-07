@@ -91,6 +91,21 @@ jobs:
       build_rust_scorer: true
     secrets: inherit
 
+  # During the AWS/GCP overlap the release also goes to GCP once AWS has it.
+  # Nothing waits on this job, so a GCP failure can't stop the interface push
+  # or the release below; GCP_DEPLOY_ENABLED unset skips it.
+  deploy-production-gcp:
+    name: Deploy to Production on GCP
+    needs: [ref, deploy-production]
+    if: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      backends: true
+      developer: true
+
   deploy-interface-to-production:
     # TODO (#106): remove this after deploy to S3 is final
     name: Push code to branch
