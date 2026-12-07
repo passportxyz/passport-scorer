@@ -60,6 +60,20 @@ jobs:
       build_rust_scorer: true
     secrets: inherit
 
+  # Staging on GCP too, once AWS staging has it. Nothing waits on this job;
+  # GCP_STAGING_DEPLOY_ENABLED unset skips it.
+  deploy-staging-gcp:
+    name: Deploy to Staging on GCP
+    needs: [ref, deploy-staging]
+    if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      backends: true
+
   deploy-interface-to-staging:
     # TODO (#106): remove this after deploy to S3 is final
     name: Push code to staging branch
