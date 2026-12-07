@@ -3,7 +3,7 @@
 # and waits for them, so a release reaches GCP as well as AWS.
 #
 #   core-infra.sh dispatch <workflow-file> [input=value ...]  prints the run id
-#   core-infra.sh wait <run-id>                               fails unless the run succeeded
+#   core-infra.sh wait <run-id> [run-id ...]                  fails unless every run succeeded
 #   core-infra.sh image <run-id>                              prints a gcp-build-image run's digest
 #
 # GH_TOKEN must be allowed Actions read and write on core-infra. The run id
@@ -40,32 +40,56 @@ dispatch() {
   echo "$id"
 }
 
+# Waits for every run, even after one fails, so each failure is reported and
+# no run is left going unobserved.
 wait_for() {
-  local id=$1 waited=0 run="" status="" conclusion="" url="run $1"
+  local pending=("$@") failed=() next=() waited=0
+  local id out err status conclusion url
+  err=$(mktemp)
   while :; do
-    # A failed poll is retried until the timeout: one API blip must not fail a release.
-    if run=$(gh api "repos/$repo/actions/runs/$id" --jq '[.status, (.conclusion // "-"), .html_url] | @tsv'); then
-      read -r status conclusion url <<<"$run"
-    else
-      status=unknown
-    fi
-    if [ "$status" = completed ]; then
-      if [ "$conclusion" = success ]; then
-        echo "core-infra run $id succeeded: $url" >&2
-        return 0
+    next=()
+    for id in "${pending[@]}"; do
+      if out=$(gh api "repos/$repo/actions/runs/$id" --jq '[.status, (.conclusion // "-"), .html_url] | @tsv' 2>"$err"); then
+        IFS=$'\t' read -r status conclusion url <<<"$out"
+      elif grep -qE '\(HTTP (401|403|404)\)' "$err" && ! grep -qi 'rate limit' "$err"; then
+        # A bad token or a wrong run id will not fix itself.
+        echo "::error::cannot read core-infra run $id: $(cat "$err")" >&2
+        failed+=("$id")
+        continue
+      else
+        # A rate limit or a server blip is retried until the timeout: one must not fail a release.
+        echo "polling core-infra run $id failed, will retry: $(cat "$err")" >&2
+        next+=("$id")
+        continue
       fi
-      # cancelled counts as failed: a newer run in the same concurrency group
-      # replaced this one, so this release's change was not applied.
-      echo "::error::core-infra run $id ended $conclusion: $url" >&2
-      return 1
-    fi
+      if [ "$status" != completed ]; then
+        next+=("$id")
+      elif [ "$conclusion" = success ]; then
+        echo "core-infra run $id succeeded: $url" >&2
+      else
+        # cancelled counts as failed: a newer run in the same concurrency group
+        # replaced this one, so this release's change was not applied.
+        echo "::error::core-infra run $id ended $conclusion: $url" >&2
+        failed+=("$id")
+      fi
+    done
+    [ "${#next[@]}" -eq 0 ] && break
+    pending=("${next[@]}")
     if [ "$waited" -ge "$timeout_seconds" ]; then
-      echo "::error::core-infra run $id still $status after ${timeout_seconds}s: $url" >&2
-      return 1
+      for id in "${pending[@]}"; do
+        echo "::error::core-infra run $id not finished after ${timeout_seconds}s: https://github.com/$repo/actions/runs/$id" >&2
+      done
+      failed+=("${pending[@]}")
+      break
     fi
     sleep "$poll_seconds"
     waited=$((waited + poll_seconds))
   done
+  rm -f "$err"
+  if [ "${#failed[@]}" -gt 0 ]; then
+    echo "::error::${#failed[@]} of $# core-infra runs did not succeed: ${failed[*]}" >&2
+    return 1
+  fi
 }
 
 image() {
@@ -74,13 +98,12 @@ image() {
   gh run download "$id" --repo "$repo" --name gcp-image --dir "$dir" >&2
   digest=$(tr -d '[:space:]' <"$dir/image")
   rm -rf "$dir"
-  case "$digest" in
-    *@sha256:*) echo "$digest" ;;
-    *)
-      echo "::error::run $id gave no image digest (got '$digest')" >&2
-      exit 1
-      ;;
-  esac
+  if [[ "$digest" =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]]; then
+    echo "$digest"
+  else
+    echo "::error::run $id gave no image digest (got '$digest')" >&2
+    exit 1
+  fi
 }
 
 command=${1:-}

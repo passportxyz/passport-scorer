@@ -40,3 +40,18 @@ jobs:
       docker_tag: ${{ needs.ref.outputs.docker_tag }}
       environment: production
     secrets: inherit
+
+  # During the AWS/GCP overlap the release also goes to GCP once AWS has it.
+  # Nothing waits on this job, so a GCP failure can't hold up the AWS
+  # release; GCP_DEPLOY_ENABLED unset skips it.
+  deploy-gcp:
+    name: Deploy to GCP
+    needs: [ref, deploy]
+    if: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      backends: true
+      developer: true
