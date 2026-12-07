@@ -2,7 +2,9 @@ import functools
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db.models import Q, QuerySet
 from django.http import HttpRequest
+from django.utils import timezone
 from django.utils.module_loading import import_string
 from django_ratelimit.core import is_ratelimited
 from django_ratelimit.decorators import ALL
@@ -178,6 +180,16 @@ def track_usage(request: HttpRequest, key: str, status_code: int) -> None:
         pass
 
 
+def usable_api_keys() -> QuerySet:
+    """
+    API keys that may authenticate: not revoked and not expired.
+    The library's get_usable_keys() only excludes revoked keys.
+    """
+    return AccountAPIKey.objects.get_usable_keys().filter(
+        Q(expiry_date__isnull=True) | Q(expiry_date__gt=timezone.now())
+    )
+
+
 class ApiKey(APIKeyHeader):
     param_name = "X-API-Key"
 
@@ -211,7 +223,7 @@ class ApiKey(APIKeyHeader):
 
             # Get API key by prefix (avoids slow get_from_key)
             try:
-                api_key = AccountAPIKey.objects.get(prefix=prefix)
+                api_key = usable_api_keys().get(prefix=prefix)
             except AccountAPIKey.DoesNotExist:
                 track_usage(request, "", 401)
                 raise Unauthorized()
@@ -300,7 +312,7 @@ async def aapi_key(request):
         raise Unauthorized()
 
     prefix, _, _ = key.partition(".")
-    queryset = AccountAPIKey.objects.get_usable_keys()
+    queryset = usable_api_keys()
 
     try:
         api_key = await queryset.aget(prefix=prefix)
