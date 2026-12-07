@@ -5,6 +5,7 @@ from math import exp
 from operator import ge
 
 import boto3
+import requests
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
@@ -18,6 +19,7 @@ from django.utils.timezone import now
 from django_ace import AceWidget
 from rest_framework_api_key.admin import APIKeyAdmin
 
+from scorer.cloud_run import run_job
 from scorer.scorer_admin import ScorerModelAdmin
 from scorer_weighted.models import Scorer
 
@@ -53,18 +55,40 @@ class AccountAdmin(ScorerModelAdmin):
 def recalculate_scores(modeladmin, request, queryset):
     community_ids = [str(id) for id in queryset.values_list("id", flat=True)]
 
-    # Create SQS client
-    sqs = boto3.client("sqs", region_name="us-west-2")
+    if settings.RESCORE_CLOUD_RUN_JOB:
+        try:
+            operation = run_job(
+                settings.RESCORE_CLOUD_RUN_JOB,
+                ["--community-ids", ",".join(community_ids)],
+            )
+        # KeyError/ValueError: the metadata server or Run API answered
+        # without the expected JSON.
+        except (requests.RequestException, KeyError, ValueError) as e:
+            modeladmin.message_user(
+                request,
+                f"Could not start the rescore job: {e}",
+                level=messages.ERROR,
+            )
+            return
+        modeladmin.message_user(
+            request,
+            f"Submitted {len(community_ids)} communities for recalculation with operation {operation}",
+        )
+        return
 
     queue_url = settings.RESCORE_QUEUE_URL
 
     if queue_url == "":
         modeladmin.message_user(
             request,
-            "Please set the RESCORE_QUEUE_URL environment variable to the URL of the SQS queue to use for rescoring.",
+            "Please set the RESCORE_QUEUE_URL environment variable to the URL of the SQS queue to use for rescoring"
+            " (or RESCORE_CLOUD_RUN_JOB to the Cloud Run job on Google Cloud).",
             level=messages.ERROR,
         )
         return
+
+    # Create SQS client
+    sqs = boto3.client("sqs", region_name="us-west-2")
 
     # Send message to SQS queue
     response = sqs.send_message(
@@ -968,5 +992,3 @@ class FeaturedCampaignAdmin(ScorerModelAdmin):
     list_display = ["partner_name", "header_text", "is_active", "display_order"]
     list_editable = ["is_active", "display_order"]
     ordering = ["display_order"]
-
-
