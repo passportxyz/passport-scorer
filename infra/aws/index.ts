@@ -1460,14 +1460,21 @@ pulumi.all([passportXyzDomainName]).apply((passportXyzDomainNameStr) => {
   // CloudFlare Record
   const cloudflareApiRecord =
     stack === "production"
-      ? new cloudflare.Record(`api-passport-xyz-record`, {
-          name: `api`,
-          zoneId: CLOUDFLARE_ZONE_ID,
-          type: "CNAME",
-          content: alb.dnsName,
-          allowOverwrite: true,
-          comment: `Points to API service running on AWS ECS task`,
-        })
+      ? new cloudflare.Record(
+          `api-passport-xyz-record`,
+          {
+            name: `api`,
+            zoneId: CLOUDFLARE_ZONE_ID,
+            type: "CNAME",
+            content: alb.dnsName,
+            allowOverwrite: true,
+            comment: `Points to API service running on AWS ECS task`,
+          },
+          // Edited by hand in Cloudflare since the move to Google Cloud. These options keep
+          // Pulumi from ever changing it or, once the resource leaves the code, deleting it.
+          // Remove it from the code only after this has been deployed to production.
+          { retainOnDelete: true, ignoreChanges: ["*"] }
+        )
       : "";
 });
 
