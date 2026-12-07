@@ -51,6 +51,8 @@ jobs:
         run: |
           pip3 install pipx
           pipx ensurepath
+          export PIPX_HOME="$HOME/.local/pipx" PIPX_BIN_DIR="$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           pipx install poetry
           pipx inject poetry poetry-plugin-export
 
@@ -127,6 +129,8 @@ jobs:
         run: |
           pip3 install pipx
           pipx ensurepath
+          export PIPX_HOME="$HOME/.local/pipx" PIPX_BIN_DIR="$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           pipx install poetry
           pipx inject poetry poetry-plugin-export
 
