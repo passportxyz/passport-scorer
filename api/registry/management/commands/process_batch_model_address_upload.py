@@ -8,7 +8,7 @@ from typing import AsyncGenerator, Dict, List
 
 from asgiref.sync import sync_to_async
 from django.core.files.base import ContentFile
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from eth_utils.address import to_checksum_address
 
 from passport.api import handle_get_analysis
@@ -39,9 +39,21 @@ class Command(BaseCommand):
             default=None,
             help="Path to the trigger file",
         )
+        parser.add_argument(
+            "--fail-on-error",
+            action="store_true",
+            help="Exit non-zero if the request or any batch failed, so a scheduler "
+            "running this as a job can alert. Without it errors are only logged "
+            "and recorded on the request.",
+        )
 
     def handle(self, *args, **options):
+        self.failed = False
         asyncio.run(self.async_handle(*args, **options))
+        if options.get("fail_on_error") and self.failed:
+            raise CommandError(
+                "Batch model scoring request failed, see the errors above"
+            )
 
     async def async_handle(self, *args, **options):
         trigger_file_path = None
@@ -117,6 +129,7 @@ class Command(BaseCommand):
                     )
                     await self.update_progress(request, progress)
                 except Exception as e:
+                    self.failed = True
                     self.stderr.write(
                         self.style.ERROR(
                             f"Error processing batch: {str(e)} - Processed rows: {processed_items}, Total Rows: {total_items}"
@@ -134,6 +147,7 @@ class Command(BaseCommand):
                 self.style.SUCCESS(f"Successfully processed request: {request.id}")
             )
         except Exception as e:
+            self.failed = True
             self.stderr.write(
                 self.style.ERROR(f"Error processing file {trigger_file_path}: {str(e)}")
             )

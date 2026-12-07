@@ -102,3 +102,49 @@ def test_get_batch_analysis_stats_empty_result(client):
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+def test_get_batch_analysis_stats_signs_gcs_url_when_configured(
+    client, batch_requests, mocker, settings
+):
+    settings.GS_BUCKET_NAME = "media-bucket"
+    settings.BULK_SCORE_REQUESTS_BUCKET_NAME = "bulk-bucket"
+    storage = mocker.patch("passport.api.default_storage")
+    storage.url.return_value = "https://example.com/signed-url"
+    s3_client = mocker.patch("passport.api.get_s3_client")
+
+    response = client.get(api_url, HTTP_AUTHORIZATION=settings.DATA_SCIENCE_API_KEY)
+
+    assert response.status_code == 200
+    done = [i for i in response.json() if i["status"] == BatchRequestStatus.DONE.value]
+    assert done and all(i["s3_url"] == "https://example.com/signed-url" for i in done)
+    # The default storage is the GS_BUCKET_NAME bucket the results are written to
+    assert storage.url.call_args[0][0].startswith(
+        f"{settings.BULK_MODEL_SCORE_REQUESTS_RESULTS_FOLDER}/test_file_"
+    )
+    s3_client.assert_not_called()
+
+
+def test_get_batch_analysis_stats_signs_the_written_results_file_on_gcs(
+    client, batch_requests, mocker, settings
+):
+    settings.GS_BUCKET_NAME = "media-bucket"
+    done = [r for r in batch_requests if r.status == BatchRequestStatus.DONE]
+    for request in done:
+        BatchModelScoringRequest.objects.filter(id=request.id).update(
+            results_file=f"results/2026-12-07_request_id_{request.id}.csv"
+        )
+    storage = mocker.patch("passport.api.default_storage")
+    storage.url.side_effect = lambda key: f"https://example.com/{key}"
+
+    response = client.get(api_url, HTTP_AUTHORIZATION=settings.DATA_SCIENCE_API_KEY)
+
+    urls = {
+        i["s3_url"]
+        for i in response.json()
+        if i["status"] == BatchRequestStatus.DONE.value
+    }
+    # Only the newest requests are returned, so compare against a superset
+    assert urls and urls <= {
+        f"https://example.com/results/2026-12-07_request_id_{r.id}.csv" for r in done
+    }

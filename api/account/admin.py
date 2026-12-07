@@ -652,6 +652,12 @@ class AccountAPIKeyAdmin(APIKeyAdmin):
 
     actions = [edit_selected, generate_waf_json_and_upload]
 
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if not settings.WAF_RULES_UPLOAD_ENABLED:
+            actions.pop("generate_waf_json_and_upload", None)
+        return actions
+
 
 class APIKeyPermissionsAdmin(ScorerModelAdmin):
     list_display = (

@@ -1,9 +1,11 @@
 import asyncio
 import json
+from datetime import timedelta
 from typing import Dict, List, Optional, Tuple
 
 import aiohttp
 from django.conf import settings
+from django.core.files.storage import default_storage
 from django_ratelimit.exceptions import Ratelimited
 from eth_utils.address import to_checksum_address
 from ninja import Schema
@@ -99,6 +101,26 @@ class BatchResponse(Schema):
     percentage_complete: int
 
 
+# 24 hrs
+BULK_SCORE_DOWNLOAD_URL_EXPIRY = timedelta(hours=24)
+
+
+def get_bulk_score_download_url(req: BatchModelScoringRequest) -> str:
+    legacy_key = (
+        f"{settings.BULK_MODEL_SCORE_REQUESTS_RESULTS_FOLDER}/{req.s3_filename}"
+    )
+    if settings.GS_BUCKET_NAME:
+        # On Google Cloud the results file is written through the default
+        # storage (GS_BUCKET_NAME), so the URL has to be signed for that bucket.
+        return default_storage.url(req.results_file.name or legacy_key)
+
+    return get_s3_client().generate_presigned_url(
+        "get_object",
+        Params={"Bucket": settings.BULK_SCORE_REQUESTS_BUCKET_NAME, "Key": legacy_key},
+        ExpiresIn=int(BULK_SCORE_DOWNLOAD_URL_EXPIRY.total_seconds()),
+    )
+
+
 @api.get(
     "/analysis/batch",
     auth=data_science_auth,
@@ -117,15 +139,7 @@ def get_batch_analysis_stats(request, limit: int = 10) -> list[BatchResponse]:
         BatchResponse(
             created_at=req.created_at.isoformat(),
             s3_url=(
-                get_s3_client().generate_presigned_url(
-                    "get_object",
-                    Params={
-                        "Bucket": settings.BULK_SCORE_REQUESTS_BUCKET_NAME,
-                        "Key": f"{settings.BULK_MODEL_SCORE_REQUESTS_RESULTS_FOLDER}/{req.s3_filename}",
-                    },
-                    # 24 hrs
-                    ExpiresIn=60 * 60 * 24,
-                )
+                get_bulk_score_download_url(req)
                 if req.status == BatchRequestStatus.DONE
                 else None
             ),
