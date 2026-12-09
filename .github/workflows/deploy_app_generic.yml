@@ -2,8 +2,7 @@ name: Deploy App Generic
 run-name: Deploy UI to  - ${{ github.event.inputs.environment || 'review' }}
 
 on:
-  push:
-    branches: [main]
+  # No push trigger: pushes deployed to the retired review environment and always failed.
   workflow_dispatch:
     inputs:
       commit:
@@ -60,7 +59,7 @@ jobs:
     if: ${{ github.event.inputs.environment == 'production' && vars.GCP_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_APP_PRIVATE_KEY: ${{ secrets.CORE_INFRA_APP_PRIVATE_KEY }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       developer: true

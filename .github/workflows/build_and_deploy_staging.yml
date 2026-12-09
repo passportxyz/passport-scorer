@@ -1,11 +1,37 @@
 name: Build and Deploy API to Staging
 on:
+  # A merge that touches what this workflow builds or deploys starts a staging
+  # deploy, which waits for approval; production stays on the release workflow.
+  push:
+    branches: [main]
+    paths:
+      - "api/**"
+      - "indexer/**"
+      - "verifier/**"
+      - "rust-scorer/**"
+      - "interface/**"
+      - "infra/**"
+      - ".github/scripts/ecs-migrate.sh"
+      - ".github/scripts/core-infra.sh"
+      - ".github/workflows/build_and_deploy_staging.yml"
+      - ".github/workflows/build_and_deploy_generic.yml"
+      - ".github/workflows/test_generic.yml"
+      - ".github/workflows/gcp_deploy_generic.yml"
+      - ".github/workflows/sync_to_s3_generic_build_app.yml"
+      - ".github/workflows/sync_to_s3_generic_push_app.yml"
   workflow_dispatch:
     inputs:
       commit:
         description: "Leave blank to use current HEAD, or provide an override commit SHA"
         type: string
         required: false
+
+# One staging deploy at a time. A running deploy (and its migrate) is never
+# cancelled. Runs that wait are not a queue: GitHub keeps only the newest, and
+# on a push that is the newest main, so it carries the commits of those it drops.
+concurrency:
+  group: scorer-staging-deploy
+  cancel-in-progress: false
 
 jobs:
   ref:
@@ -31,12 +57,41 @@ jobs:
       environment: review
     secrets: inherit
 
+  # GCP staging's migrations run before the AWS staging deploy, in the same
+  # order as prod (where the two share a database); the AWS deploy needs this
+  # job. With GCP_STAGING_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  migrate-gcp:
+    name: Migrate the staging database on GCP
+    needs: [test, ref]
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      migrate_only: true
+      enabled: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+
   deploy:
     name: Deploy
-    needs: [test, ref]
+    needs: [test, ref, migrate-gcp]
     uses: ./.github/workflows/build_and_deploy_generic.yml
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       docker_tag: ${{ needs.ref.outputs.docker_tag }}
       environment: staging
     secrets: inherit
+
+  # Staging on GCP too, once AWS staging has it. Nothing waits on this job;
+  # GCP_STAGING_DEPLOY_ENABLED unset skips it.
+  deploy-gcp:
+    name: Deploy to Staging on GCP
+    needs: [ref, deploy]
+    if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+    uses: ./.github/workflows/gcp_deploy_generic.yml
+    secrets:
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
+    with:
+      refspec: ${{ needs.ref.outputs.refspec }}
+      environment: staging
+      backends: true

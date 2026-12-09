@@ -62,3 +62,10 @@ def test_base_customization_campaign_ids_are_unique(campaigns):
 def test_dashboard_customization_campaign_ids_are_unique(customization, campaigns):
     response = Client().get(f"/account/customization/{customization.path}/")
     assert_campaigns(response, campaigns)
+
+
+@pytest.mark.django_db
+def test_unknown_dashboard_customization_is_not_found():
+    response = Client().get("/account/customization/no-such-dashboard/")
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Customization not found"}

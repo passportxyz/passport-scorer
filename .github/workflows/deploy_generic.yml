@@ -105,6 +105,29 @@ jobs:
           CLOUDFLARE_API_TOKEN: op://DeployerVault/github-aws-${{ inputs.environment }}/ci/CLOUDFLARE_API_TOKEN
       - name: Prepare to Deploy to AWS
         uses: passportxyz/gh-workflows/.github/actions/prepare_deploy_to_aws@v3
+      # Staging's database is migrated before Pulumi moves the services onto
+      # the new image. Production is left alone: its migrate runs on GCP, and only
+      # when GCP_DEPLOY_ENABLED is set (see the release workflow).
+      # The script comes from the workflow's own revision; the commit being
+      # deployed may predate it.
+      - name: Check out the migrate script
+        if: ${{ inputs.environment == 'staging' }}
+        uses: actions/checkout@v4
+        with:
+          path: ci-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Configure AWS credentials for the migrate task
+        if: ${{ inputs.environment == 'staging' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::515520736917:role/pulumi-ci-passport-scorer-staging
+          aws-region: us-west-2
+      - name: Migrate the staging database
+        if: ${{ inputs.environment == 'staging' }}
+        env:
+          DOCKER_TAG: ${{ inputs.docker_tag }}
+        run: ci-scripts/.github/scripts/ecs-migrate.sh scorer-api-default-1 "$DOCKER_TAG"
       - name: Deploy Review
         uses: passportxyz/gh-workflows/.github/actions/deploy_to_aws@v4
         with:

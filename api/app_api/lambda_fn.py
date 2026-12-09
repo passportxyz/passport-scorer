@@ -14,6 +14,7 @@ from typing import Any, Dict, Tuple
 
 from structlog.contextvars import bind_contextvars
 
+from aws_lambdas.redact import redact_event
 from aws_lambdas.utils import (
     DataError,
     IntegrityError,
@@ -64,7 +65,7 @@ def with_app_api_no_auth_request_exception_handling(func):
             bind_contextvars(request_id=context.aws_request_id)
             sensitive_data, event = strip_event(_event)
 
-            logger.info("Received event: %s", event)
+            logger.info("Received event: %s", redact_event(event))
 
             # Parse the body and call the function
             body = parse_body(event)
