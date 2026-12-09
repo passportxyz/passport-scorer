@@ -57,7 +57,7 @@ jobs:
     needs: [create-draft-release, ref]
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: staging
@@ -83,7 +83,7 @@ jobs:
     if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: staging
@@ -117,7 +117,7 @@ jobs:
     needs: [ref, deploy-staging, deploy-interface-to-staging]
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: prod
@@ -144,7 +144,7 @@ jobs:
     if: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       backends: true

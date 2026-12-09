@@ -65,7 +65,7 @@ jobs:
     needs: [test, ref]
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: staging
@@ -90,7 +90,7 @@ jobs:
     if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
-      CORE_INFRA_DISPATCH_TOKEN: ${{ secrets.CORE_INFRA_DISPATCH_TOKEN }}
+      COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: staging
