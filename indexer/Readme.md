@@ -1,3 +1,12 @@
+## Indexer database connection
+
+The indexer reads its database settings from the environment:
+
+- `DATABASE_URL`, a `postgres://` or `postgresql://` URL. When it is set and not empty, it wins and the `DB_*` variables are ignored. Percent-encode special characters in the password. `sslmode` may be `disable`, `prefer` (the default) or `require`.
+- Otherwise `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_HOST` and `DB_PORT`, all required.
+
+`CERT_FILE` is required either way. A path turns on TLS: the server certificate must chain to a CA in that file and name the host the indexer connects to. An empty value connects without TLS, so a URL with `sslmode=require` then fails to connect.
+
 ## Foundry
 
 **Foundry is a blazing fast, portable and modular toolkit for Ethereum application development written in Rust.**

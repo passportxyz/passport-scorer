@@ -206,6 +206,8 @@ export DB_PASSWORD
 export DB_HOST
 export DB_PORT
 export DB_NAME
+# The indexer prefers DATABASE_URL over the DB_* values above.
+unset DATABASE_URL
 
 # Certificate file (empty for local testing)
 export CERT_FILE=""
