@@ -6,7 +6,14 @@ The indexer reads its database settings from the environment:
   - If `DB_HOST` is also set and not empty, it replaces the URL's host, both as the address to connect to and as the name TLS verifies. Use it when the server certificate names a DNS name but the URL holds an IP address. The URL must then name a single host.
 - Otherwise `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_HOST` and `DB_PORT`, all required.
 
-`CERT_FILE` is required either way. A path turns on TLS: the server certificate must chain to a CA in that file and name the host the indexer connects to. An empty value connects without TLS, so a URL with `sslmode=require` then fails to connect.
+`CERT_FILE` is required either way. A path turns on TLS, and the CA certificates in that file are the only ones trusted. An empty value connects without TLS, so a URL with `sslmode=require` then fails to connect.
+
+`DB_TLS_VERIFY` sets how the server certificate is checked when TLS is on:
+
+- `full` (the default when unset or empty): the certificate must chain to a CA in `CERT_FILE`, be within its validity period and name the host the indexer connects to.
+- `ca`: the same, except the names are not checked. Use it only when the CA in `CERT_FILE` issues certificates for this one server, so the chain alone identifies it, and the certificate's names cannot be matched (for example, a name written with a trailing dot, which never matches). It needs `CERT_FILE`.
+
+Any other value stops the indexer at startup.
 
 ## Foundry
 
