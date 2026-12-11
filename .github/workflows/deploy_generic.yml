@@ -146,3 +146,12 @@ jobs:
           aws_role_arn: arn:aws:iam::${{ inputs.environment == 'production' && '559026686882' || '515520736917' }}:role/pulumi-ci-passport-scorer-${{ inputs.environment }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+
+  deploys-off:
+    name: Nothing deploys
+    if: ${{ vars.AWS_DEPLOY_ENABLED != 'true' && !(inputs.environment == 'production' && vars.GCP_DEPLOY_ENABLED == 'true') && !(inputs.environment == 'staging' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: echo "::notice::Nothing deploys to $ENVIRONMENT. AWS deploys run only while the repository variable AWS_DEPLOY_ENABLED is 'true'; GCP deploys need GCP_DEPLOY_ENABLED (production) or GCP_STAGING_DEPLOY_ENABLED (staging)."

@@ -5,18 +5,19 @@ name: Library - Deploy to GCP
 # images, migrate the scorer database with the new image, deploy each service
 # stack with the new digest, then publish the developer site.
 #
-# The production workflows call it for prod as a job of its own once AWS has
-# the release, and only when the repository variable GCP_DEPLOY_ENABLED is
-# "true"; the staging workflows call it for staging once AWS staging has it,
-# only when GCP_STAGING_DEPLOY_ENABLED is "true". No other job waits on it, so
-# a GCP failure can't stop the AWS release or what follows it, and with the
-# variable unset a release is AWS-only.
+# The production workflows call it for prod as a job of its own once the
+# release is approved (and after AWS when AWS_DEPLOY_ENABLED is "true"), and
+# only when the repository variable GCP_DEPLOY_ENABLED is "true"; the staging
+# workflows call it for staging the same way, only when
+# GCP_STAGING_DEPLOY_ENABLED is "true". While AWS is on, no other job waits on
+# it, so a GCP failure can't stop the AWS release; with AWS off, the release
+# waits for it.
 #
 # scorer-api's deploy runs its Django migrations before the services take the
 # new image, and fails with the services unchanged if they fail (core-infra
 # gcp/README.md, "Database migrations"). With migrate_only it builds scorer-api
-# and runs only the migrations. The callers do that before the AWS deploy:
-# until the database cutover, AWS and GCP prod share one database (core-infra's
+# and runs only the migrations. The callers do that before the AWS deploy
+# while AWS still deploys: AWS and GCP prod share one database (core-infra's
 # GCP_SCORER_MIGRATE_DATABASE_URL_SECRET), so AWS must not run new code first.
 #
 # Needs a GitHub App installed on passportxyz/core-infra only, with Actions read

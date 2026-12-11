@@ -23,8 +23,10 @@ jobs:
       refspec: ${{ steps.ref.outputs.refspec }}
 
   # GCP staging's migrations run before the AWS staging deploy, in the same
-  # order as prod (where the two share a database); the AWS deploy needs this
-  # job. With GCP_STAGING_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  # order as prod; the AWS deploy needs this job. They run here only when
+  # AWS_DEPLOY_ENABLED and GCP_STAGING_DEPLOY_ENABLED are both "true";
+  # otherwise this skips inside and succeeds. With AWS off, the GCP deploy
+  # migrates after the approval instead.
   migrate-gcp:
     name: Migrate the staging database on GCP
     needs: [ref]
@@ -35,7 +37,7 @@ jobs:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: staging
       migrate_only: true
-      enabled: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+      enabled: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' && vars.AWS_DEPLOY_ENABLED == 'true' }}
 
   deploy:
     name: Deploy
@@ -47,12 +49,12 @@ jobs:
       environment: staging
     secrets: inherit
 
-  # Staging on GCP too, once AWS staging has it. Nothing waits on this job;
-  # GCP_STAGING_DEPLOY_ENABLED unset skips it.
+  # Staging on GCP once approved, and after AWS staging when AWS is on.
+  # Nothing waits on this job; GCP_STAGING_DEPLOY_ENABLED unset skips it.
   deploy-gcp:
     name: Deploy to Staging on GCP
     needs: [ref, deploy]
-    if: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+    if: ${{ !cancelled() && needs.ref.result == 'success' && needs.deploy.result == 'success' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
       COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
