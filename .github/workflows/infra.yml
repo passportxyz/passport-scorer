@@ -48,6 +48,8 @@ jobs:
   run_pulumi:
     name: Run Pulumi
     needs: [ref]
+    # AWS Pulumi runs only while AWS_DEPLOY_ENABLED is "true" (production runs on GCP).
+    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     # infra.yml is the "Pulumi only" dispatch path — it doesn't build the Rust
     # scorer artifact. For preview/refresh we opt out of infra/aws/index.ts's

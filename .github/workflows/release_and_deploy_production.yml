@@ -93,6 +93,9 @@ jobs:
     # TODO (#106): remove this after deploy to S3 is final
     name: Push code to staging branch
     needs: [ref, deploy-staging]
+    # GCP publishes the developer site from the commit, not from these
+    # branches, so they move only while AWS_DEPLOY_ENABLED is "true".
+    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -115,6 +118,8 @@ jobs:
   migrate-production-gcp:
     name: Migrate the prod database on GCP
     needs: [ref, deploy-staging, deploy-interface-to-staging]
+    # The interface push skips while AWS is off.
+    if: ${{ !cancelled() && !failure() && needs.deploy-staging.result == 'success' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
       COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
@@ -127,6 +132,7 @@ jobs:
   deploy-production:
     name: Deploy to Production
     needs: [ref, deploy-staging, deploy-interface-to-staging, migrate-production-gcp]
+    if: ${{ !cancelled() && !failure() && needs.migrate-production-gcp.result == 'success' }}
     uses: ./.github/workflows/build_and_deploy_generic.yml
     with:
       refspec: ${{ needs.ref.outputs.refspec }}
@@ -135,13 +141,13 @@ jobs:
       build_rust_scorer: true
     secrets: inherit
 
-  # During the AWS/GCP overlap the release also goes to GCP once AWS has it.
-  # Nothing waits on this job, so a GCP failure can't stop the interface push
-  # or the release below; GCP_DEPLOY_ENABLED unset skips it.
+  # The release goes to GCP once approved, and after AWS when AWS is on. With
+  # AWS on, a GCP failure can't stop the interface push or the release below;
+  # with AWS off the release waits for it. GCP_DEPLOY_ENABLED unset skips it.
   deploy-production-gcp:
     name: Deploy to Production on GCP
     needs: [ref, deploy-production]
-    if: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.deploy-production.result == 'success' && vars.GCP_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
       COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
@@ -154,6 +160,7 @@ jobs:
     # TODO (#106): remove this after deploy to S3 is final
     name: Push code to branch
     needs: [ref, deploy-production]
+    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -170,6 +177,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           branch: production-interface
 
+  # Publishes once production has the release: on AWS when AWS is on, else on GCP.
   release:
     name: Release
     needs:
@@ -177,8 +185,10 @@ jobs:
         ref,
         create-draft-release,
         deploy-production,
+        deploy-production-gcp,
         deploy-interface-to-production,
       ]
+    if: ${{ !cancelled() && needs.create-draft-release.result == 'success' && needs.deploy-production.result == 'success' && ((vars.AWS_DEPLOY_ENABLED == 'true' && needs.deploy-interface-to-production.result == 'success') || (vars.AWS_DEPLOY_ENABLED != 'true' && needs.deploy-production-gcp.result == 'success')) }}
     permissions: write-all
     runs-on: ubuntu-latest
     steps:

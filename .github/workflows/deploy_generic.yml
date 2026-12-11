@@ -19,9 +19,15 @@ permissions:
   id-token: write
   contents: read
 
+# Production runs on GCP. Every job that touches AWS (Pulumi, the ECS migrate)
+# runs only while the repository variable AWS_DEPLOY_ENABLED is "true", so AWS
+# can be switched back on during the rollback hold without a code change. The
+# approval still runs when the caller deploys to GCP next (the GCP deploy needs
+# this workflow), and is skipped when nothing would deploy.
 jobs:
   deploy_preview:
     name: Preview - Deploying AWS Infra
+    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -66,6 +72,7 @@ jobs:
   deploy_confirm:
     name: Review Approval Pending
     needs: [deploy_preview]
+    if: ${{ !cancelled() && !failure() && (vars.AWS_DEPLOY_ENABLED == 'true' || (inputs.environment == 'production' && vars.GCP_DEPLOY_ENABLED == 'true') || (inputs.environment == 'staging' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true')) }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
@@ -76,6 +83,7 @@ jobs:
   deploy_backends:
     name: Deploying AWS Infra
     needs: [deploy_preview, deploy_confirm]
+    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
