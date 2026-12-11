@@ -19,7 +19,7 @@ jobs:
   push:
     name: Push to S3
     # Callers skip this too; the gate here keeps any new caller off AWS.
-    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
+    if: ${{ !cancelled() && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
 
     env:

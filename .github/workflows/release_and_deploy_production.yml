@@ -77,12 +77,14 @@ jobs:
       build_rust_scorer: true
     secrets: inherit
 
-  # Staging on GCP once approved, and after AWS staging when AWS is on. With
-  # AWS off, production waits for it; GCP_STAGING_DEPLOY_ENABLED unset skips it.
+  # Staging on GCP once approved, and after AWS staging when AWS is on. The
+  # production jobs wait for it to finish, and with AWS off need it to succeed.
+  # GCP_STAGING_DEPLOY_ENABLED unset skips it inside, and the call succeeds, so
+  # it is never a skipped or failed job the AWS path depends on.
   deploy-staging-gcp:
     name: Deploy to Staging on GCP
     needs: [ref, deploy-staging]
-    if: ${{ !cancelled() && needs.ref.result == 'success' && needs.deploy-staging.result == 'success' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
+    if: ${{ !cancelled() && needs.ref.result == 'success' && needs.deploy-staging.result == 'success' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
       COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}
@@ -90,6 +92,7 @@ jobs:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: staging
       backends: true
+      enabled: ${{ vars.GCP_STAGING_DEPLOY_ENABLED == 'true' }}
 
   # A GCP-only release reaches production only through GCP staging, so with AWS
   # off it needs GCP_STAGING_DEPLOY_ENABLED; without it production is skipped
@@ -136,7 +139,7 @@ jobs:
     name: Migrate the prod database on GCP
     needs: [ref, deploy-staging, deploy-staging-gcp, deploy-interface-to-staging]
     # Production follows staging: on AWS when AWS is on, else on GCP.
-    if: ${{ !cancelled() && needs.ref.result == 'success' && needs.deploy-staging.result == 'success' && ((vars.AWS_DEPLOY_ENABLED == 'true' && needs.deploy-interface-to-staging.result == 'success') || (vars.AWS_DEPLOY_ENABLED != 'true' && needs.deploy-staging-gcp.result == 'success')) }}
+    if: ${{ !cancelled() && needs.ref.result == 'success' && needs.deploy-staging.result == 'success' && ((vars.AWS_DEPLOY_ENABLED == 'true' && needs.deploy-interface-to-staging.result == 'success') || (vars.AWS_DEPLOY_ENABLED != 'true' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true' && needs.deploy-staging-gcp.result == 'success')) }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
       COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}

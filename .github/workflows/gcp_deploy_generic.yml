@@ -193,7 +193,7 @@ jobs:
     name: GCP developer site
     needs: [ref, backends]
     # Runs after the services when they are deployed, and alone when they are not asked for.
-    if: ${{ !failure() && !cancelled() && needs.ref.result == 'success' && (needs.backends.result == 'success' || needs.backends.result == 'skipped') && inputs.enabled && inputs.developer }}
+    if: ${{ !cancelled() && needs.ref.result == 'success' && (needs.backends.result == 'success' || needs.backends.result == 'skipped') && inputs.enabled && inputs.developer }}
     runs-on: ubuntu-latest
     environment: gcp-release
     timeout-minutes: 120
