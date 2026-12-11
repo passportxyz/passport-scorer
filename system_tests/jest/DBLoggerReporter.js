@@ -1,12 +1,31 @@
 const { Pool } = require("pg");
 
+// With DATABASE_SSL_CA (a PEM), the server certificate must chain to that CA,
+// but its names are not checked: Cloud SQL's certificate does not name the
+// private IP the URL connects to. The URL's ssl* parameters are dropped,
+// because pg lets them replace the ssl option given here.
+function connectionOptions(connectionString, useSSL, ca) {
+  if (!ca) {
+    return { connectionString, ssl: useSSL };
+  }
+  const url = new URL(connectionString);
+  for (const name of [...url.searchParams.keys()]) {
+    if (name.startsWith("ssl")) {
+      url.searchParams.delete(name);
+    }
+  }
+  return {
+    connectionString: url.toString(),
+    ssl: { ca, rejectUnauthorized: true, checkServerIdentity: () => undefined },
+  };
+}
+
 class SystemTestResultWriter {
-  constructor(connectionString, useSSL) {
+  constructor(connectionString, useSSL, ca) {
     this.pool = new Pool({
-      connectionString,
+      ...connectionOptions(connectionString, useSSL, ca),
       max: 2, // max number of clients in the pool
       idleTimeoutMillis: 30000,
-      ssl: useSSL,
     });
   }
 
@@ -91,7 +110,11 @@ const TERMINAL_COLOR_CODE_REGEX = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]
 class DBLoggerReporter {
   getWriter() {
     if (!this.writer) {
-      this.writer = new SystemTestResultWriter(process.env.DATABASE_URL, process.env.DATABASE_USE_SSL === "true");
+      this.writer = new SystemTestResultWriter(
+        process.env.DATABASE_URL,
+        process.env.DATABASE_USE_SSL === "true",
+        process.env.DATABASE_SSL_CA
+      );
     }
     return this.writer;
   }

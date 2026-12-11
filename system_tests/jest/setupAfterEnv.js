@@ -3,6 +3,20 @@
 const retries = Number.parseInt(process.env.SYSTEM_TESTS_RETRIES ?? "4", 10);
 jest.retryTimes(Number.isNaN(retries) ? 4 : retries);
 
+// The request is printed on failure, to the job's logs and the results table.
+// Its auth headers hold the API key, the internal API secret or a session
+// token, so only these headers keep their values.
+const PRINTED_HEADERS = ["accept", "content-type"];
+const withoutSecrets = (requestOptions) => ({
+  ...requestOptions,
+  headers: Object.fromEntries(
+    Object.entries(requestOptions?.headers ?? {}).map(([name, value]) => [
+      name,
+      PRINTED_HEADERS.includes(name.toLowerCase()) ? value : "[redacted]",
+    ])
+  ),
+});
+
 // This adds a custom matcher which checks for a status and prints
 // response details if it fails. This avoids super unhelpful
 // error messages like "expected 500 to be 200"
@@ -19,7 +33,7 @@ expect.extend({
       };
     } else {
       try {
-        message += `\n\n\x1b[93mRequest:\n\n${JSON.stringify(received.requestOptions, null, 2)}\x1b[0m`;
+        message += `\n\n\x1b[93mRequest:\n\n${JSON.stringify(withoutSecrets(received.requestOptions), null, 2)}\x1b[0m`;
       } catch {
         message += ` \x1b[31mUnable to parse request.\x1b[0m`;
       }
