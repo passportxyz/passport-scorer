@@ -2,6 +2,7 @@ mod chain_config;
 mod db_config;
 mod legacy_staking_indexer;
 mod postgres;
+mod tls;
 mod unified_indexer;
 mod utils;
 

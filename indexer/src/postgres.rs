@@ -5,7 +5,6 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use ethers::types::H160;
 use rust_decimal::prelude::*;
 use rust_decimal::Decimal;
-use rustls::ClientConfig as RustlsClientConfig;
 use std::str::FromStr;
 use std::{fs::File, io::BufReader};
 use tokio_postgres::{Error, NoTls};
@@ -13,6 +12,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
     db_config::connection_config,
+    tls::{client_config, root_store, tls_verify_mode, TlsVerify},
     utils::{get_code_for_stake_event_type, get_env, StakeAmountOperation, StakeEventType},
     LEGACY_CONTRACT_START_BLOCK,
 };
@@ -36,6 +36,8 @@ impl PostgresClient {
             .unwrap_or_else(|err| panic!("{err}"));
 
         let ca_cert = get_env("CERT_FILE");
+        let tls_verify = tls_verify_mode(std::env::var("DB_TLS_VERIFY").ok().as_deref())
+            .unwrap_or_else(|err| panic!("{err}"));
 
         let mgr_config = ManagerConfig {
             recycling_method: RecyclingMethod::Fast,
@@ -45,24 +47,22 @@ impl PostgresClient {
         let mgr: Option<Manager>;
 
         if ca_cert != "" {
-            println!("Using TLS");
+            println!("Using TLS ({:?} certificate verification)", tls_verify);
 
             let cert_file = File::open(ca_cert).unwrap();
 
             let mut buf = BufReader::new(cert_file);
-            let mut root_store: rustls::RootCertStore = rustls::RootCertStore::empty();
-            for cert in rustls_pemfile::certs(&mut buf) {
-                root_store.add(cert.unwrap()).unwrap();
-            }
-
-            let tls_config = RustlsClientConfig::builder()
-                .with_root_certificates(root_store)
-                .with_no_client_auth();
+            let root_store = root_store(&mut buf).unwrap_or_else(|err| panic!("{err}"));
+            let tls_config =
+                client_config(root_store, tls_verify).unwrap_or_else(|err| panic!("{err}"));
 
             let tls = MakeRustlsConnect::new(tls_config);
 
             mgr = Some(Manager::from_config(pg_config, tls, mgr_config));
         } else {
+            if tls_verify != TlsVerify::Full {
+                panic!("DB_TLS_VERIFY=ca needs CERT_FILE");
+            }
             println!("Using NoTls");
             mgr = Some(Manager::from_config(pg_config, NoTls, mgr_config));
         }
