@@ -12,6 +12,7 @@ use tokio_postgres::{Error, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
+    db_config::connection_config,
     utils::{get_code_for_stake_event_type, get_env, StakeAmountOperation, StakeEventType},
     LEGACY_CONTRACT_START_BLOCK,
 };
@@ -31,14 +32,8 @@ pub struct PostgresClient {
 
 impl PostgresClient {
     pub async fn new() -> Result<Self, Error> {
-        let mut pg_config = tokio_postgres::Config::new();
-
-        pg_config
-            .user(&get_env("DB_USER"))
-            .password(get_env("DB_PASSWORD"))
-            .dbname(&get_env("DB_NAME"))
-            .host(&get_env("DB_HOST"))
-            .port(get_env("DB_PORT").parse::<u16>().unwrap());
+        let pg_config = connection_config(|name| std::env::var(name).ok())
+            .unwrap_or_else(|err| panic!("{err}"));
 
         let ca_cert = get_env("CERT_FILE");
 
