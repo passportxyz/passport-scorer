@@ -22,9 +22,11 @@ jobs:
       docker_tag: ${{ steps.ref.outputs.docker_tag }}
       refspec: ${{ steps.ref.outputs.refspec }}
 
-  # Until the database cutover AWS and GCP share the prod database, so the
-  # release's migrations run on GCP before AWS deploys, and the AWS deploy
-  # needs this job. With GCP_DEPLOY_ENABLED unset it skips inside, and succeeds.
+  # While AWS deploys too, AWS and GCP share the prod database, so the
+  # migrations run on GCP before the AWS deploy, which needs this job. They run
+  # here only when AWS_DEPLOY_ENABLED and GCP_DEPLOY_ENABLED are both "true";
+  # otherwise this skips inside and succeeds. With AWS off, the GCP deploy
+  # migrates after the approval instead.
   migrate-gcp:
     name: Migrate the prod database on GCP
     needs: [ref]
@@ -35,7 +37,7 @@ jobs:
       refspec: ${{ needs.ref.outputs.refspec }}
       environment: prod
       migrate_only: true
-      enabled: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+      enabled: ${{ vars.GCP_DEPLOY_ENABLED == 'true' && vars.AWS_DEPLOY_ENABLED == 'true' }}
 
   deploy:
     name: Deploy
@@ -47,12 +49,12 @@ jobs:
       environment: production
     secrets: inherit
 
-  # The services only, as on AWS, once AWS has them. Nothing waits on this
-  # job; GCP_DEPLOY_ENABLED unset skips it.
+  # The services only, once approved, and after AWS when AWS is on. Nothing
+  # waits on this job; GCP_DEPLOY_ENABLED unset skips it.
   deploy-gcp:
     name: Deploy to GCP
     needs: [ref, deploy]
-    if: ${{ vars.GCP_DEPLOY_ENABLED == 'true' }}
+    if: ${{ !cancelled() && needs.ref.result == 'success' && needs.deploy.result == 'success' && vars.GCP_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/gcp_deploy_generic.yml
     secrets:
       COREINFRAAPPPRIVATEKEY: ${{ secrets.COREINFRAAPPPRIVATEKEY }}

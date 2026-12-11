@@ -5,18 +5,19 @@ name: Library - Deploy to GCP
 # images, migrate the scorer database with the new image, deploy each service
 # stack with the new digest, then publish the developer site.
 #
-# The production workflows call it for prod as a job of its own once AWS has
-# the release, and only when the repository variable GCP_DEPLOY_ENABLED is
-# "true"; the staging workflows call it for staging once AWS staging has it,
-# only when GCP_STAGING_DEPLOY_ENABLED is "true". No other job waits on it, so
-# a GCP failure can't stop the AWS release or what follows it, and with the
-# variable unset a release is AWS-only.
+# The production workflows call it for prod as a job of its own once the
+# release is approved (and after AWS when AWS_DEPLOY_ENABLED is "true"), and
+# only when the repository variable GCP_DEPLOY_ENABLED is "true"; the staging
+# workflows call it for staging the same way, only when
+# GCP_STAGING_DEPLOY_ENABLED is "true". While AWS is on, no other job waits on
+# it, so a GCP failure can't stop the AWS release; with AWS off, the release
+# waits for it.
 #
 # scorer-api's deploy runs its Django migrations before the services take the
 # new image, and fails with the services unchanged if they fail (core-infra
 # gcp/README.md, "Database migrations"). With migrate_only it builds scorer-api
-# and runs only the migrations. The callers do that before the AWS deploy:
-# until the database cutover, AWS and GCP prod share one database (core-infra's
+# and runs only the migrations. The callers do that before the AWS deploy
+# while AWS still deploys: AWS and GCP prod share one database (core-infra's
 # GCP_SCORER_MIGRATE_DATABASE_URL_SECRET), so AWS must not run new code first.
 #
 # Needs a GitHub App installed on passportxyz/core-infra only, with Actions read
@@ -72,6 +73,9 @@ permissions:
 jobs:
   ref:
     name: Resolve commit
+    # Status checks are explicit here and below: a caller may reach this
+    # workflow past skipped AWS jobs (AWS_DEPLOY_ENABLED unset).
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       # core-infra checks the commit out by ref, which needs the full SHA.
@@ -92,7 +96,7 @@ jobs:
 
   backends:
     name: ${{ inputs.migrate_only && 'GCP scorer migrations' || 'GCP services' }}
-    if: inputs.enabled && (inputs.backends || inputs.migrate_only)
+    if: ${{ !cancelled() && needs.ref.result == 'success' && inputs.enabled && (inputs.backends || inputs.migrate_only) }}
     needs: [ref]
     runs-on: ubuntu-latest
     environment: gcp-release
@@ -189,7 +193,7 @@ jobs:
     name: GCP developer site
     needs: [ref, backends]
     # Runs after the services when they are deployed, and alone when they are not asked for.
-    if: ${{ !failure() && !cancelled() && needs.ref.result == 'success' && (needs.backends.result == 'success' || needs.backends.result == 'skipped') && inputs.enabled && inputs.developer }}
+    if: ${{ !cancelled() && needs.ref.result == 'success' && (needs.backends.result == 'success' || needs.backends.result == 'skipped') && inputs.enabled && inputs.developer }}
     runs-on: ubuntu-latest
     environment: gcp-release
     timeout-minutes: 120

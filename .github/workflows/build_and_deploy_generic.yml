@@ -25,9 +25,18 @@ permissions:
   id-token: write
   contents: read
 
+# Production runs on GCP. Every job that touches AWS (ECR, Lambda, Pulumi, the
+# ECS migrate, S3) runs only while the repository variable AWS_DEPLOY_ENABLED is
+# "true", so AWS can be switched back on during the rollback hold without a code
+# change. The approval still runs when the caller deploys to GCP next (the GCP
+# deploy needs this workflow), and is skipped when nothing would deploy.
+# Status checks are explicit (!cancelled() and each need's result), so a
+# skipped or failed job in the caller's graph, such as GCP staging in the
+# release, cannot skip the AWS jobs here.
 jobs:
   docker-ecs:
     name: Build and push docker image for ECS
+    if: ${{ !cancelled() && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Load secret
@@ -57,6 +66,7 @@ jobs:
 
   docker-lambda:
     name: Build and push docker image for lambdas
+    if: ${{ !cancelled() && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Load secret
@@ -85,6 +95,7 @@ jobs:
 
   docker-indexer:
     name: Build and push docker image for indexer
+    if: ${{ !cancelled() && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Load secret
@@ -113,6 +124,7 @@ jobs:
 
   docker-verifier:
     name: Build and push docker image for verifier
+    if: ${{ !cancelled() && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Load secret
@@ -143,7 +155,8 @@ jobs:
     name: Build Rust scorer Lambda zip
     # Use native ARM64 runner for faster builds (free in public repos)
     runs-on: ubuntu-24.04-arm
-    if: ${{ inputs.build_rust_scorer }}
+    # The Lambda zip is for AWS only.
+    if: ${{ !cancelled() && inputs.build_rust_scorer && vars.AWS_DEPLOY_ENABLED == 'true' }}
     outputs:
       artifact_name: ${{ steps.build.outputs.artifact_name }}
     steps:
@@ -189,6 +202,7 @@ jobs:
 
   build-app:
     name: Build App
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/sync_to_s3_generic_build_app.yml
     secrets: inherit
     with:
@@ -198,6 +212,7 @@ jobs:
   check_migrations:
     needs: [docker-lambda]
     name: Run showmigrations
+    if: ${{ !cancelled() && needs.docker-lambda.result == 'success' && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -255,6 +270,7 @@ jobs:
   deploy_preview:
     name: Preview - Deploying AWS Infra
     needs: [build-rust-scorer]
+    if: ${{ !cancelled() && needs.build-rust-scorer.result == 'success' && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -310,7 +326,7 @@ jobs:
   deploy_confirm:
     name: Review Approval Pending
     needs: [check_migrations, deploy_preview]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && ((vars.AWS_DEPLOY_ENABLED == 'true' && needs.check_migrations.result == 'success' && needs.deploy_preview.result == 'success') || (vars.AWS_DEPLOY_ENABLED != 'true' && ((inputs.environment == 'production' && vars.GCP_DEPLOY_ENABLED == 'true') || (inputs.environment == 'staging' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true')))) }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
@@ -322,6 +338,7 @@ jobs:
   push-app-to-s3:
     name: Push App
     needs: [build-app, deploy_confirm, deploy_backends]
+    if: ${{ !cancelled() && needs.build-app.result == 'success' && needs.deploy_confirm.result == 'success' && needs.deploy_backends.result == 'success' && vars.AWS_DEPLOY_ENABLED == 'true' }}
     uses: ./.github/workflows/sync_to_s3_generic_push_app.yml
     secrets: inherit
     with:
@@ -340,6 +357,7 @@ jobs:
         deploy_preview,
         deploy_confirm,
       ]
+    if: ${{ !cancelled() && needs.docker-ecs.result == 'success' && needs.docker-indexer.result == 'success' && needs.docker-lambda.result == 'success' && needs.docker-verifier.result == 'success' && needs.build-rust-scorer.result == 'success' && needs.deploy_preview.result == 'success' && needs.deploy_confirm.result == 'success' && vars.AWS_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -413,3 +431,12 @@ jobs:
           aws_role_arn: arn:aws:iam::${{ inputs.environment == 'production' && '559026686882' || '515520736917' }}:role/pulumi-ci-passport-scorer-${{ inputs.environment }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_API_TOKEN }}
+
+  deploys-off:
+    name: Nothing deploys
+    if: ${{ vars.AWS_DEPLOY_ENABLED != 'true' && !(inputs.environment == 'production' && vars.GCP_DEPLOY_ENABLED == 'true') && !(inputs.environment == 'staging' && vars.GCP_STAGING_DEPLOY_ENABLED == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: echo "::notice::Nothing deploys to $ENVIRONMENT. AWS deploys run only while the repository variable AWS_DEPLOY_ENABLED is 'true'; GCP deploys need GCP_DEPLOY_ENABLED (production) or GCP_STAGING_DEPLOY_ENABLED (staging)."
