@@ -221,7 +221,10 @@ describe("Internal Requests (NFT Holder)", () => {
     ({ did, address } = await PassportUIUser.createFromWallet(wallet));
   });
 
-  it("POST /embed/stamps/{address}", async () => {
+  // Skipped: the NFT_HOLDER_PRIVATE_KEY wallet no longer holds an ERC721 on
+  // mainnet, so the NFT stamp check fails on every run. Re-enable once the
+  // test wallet holds one again.
+  it.skip("POST /embed/stamps/{address}", async () => {
     const type = "NFT";
 
     const challengeResponse = await testRequest<{
