@@ -6,6 +6,7 @@ from django.test import Client
 from eth_account.account import Account
 from eth_account.messages import encode_defunct
 
+from account.models import Nonce
 from tos.models import Tos, TosAcceptanceProof
 
 pytestmark = pytest.mark.django_db
@@ -151,3 +152,33 @@ class TestTos:
         )
         assert proof.nonce == nonce
         assert proof.signature == signature
+
+    def test_get_tos_to_sign_for_unknown_type(self, sample_token):
+        """Test that asking for a tos type with no active tos returns 404."""
+
+        client = Client()
+
+        response = client.get(
+            "/ceramic-cache/tos/message-to-sign/XYZ/0x1",
+            content_type="application/json",
+            **{"HTTP_AUTHORIZATION": f"Bearer {sample_token}"},
+        )
+
+        assert response.status_code == 404
+
+    def test_accept_tos_for_unknown_type(self, sample_token):
+        """Test that accepting a tos type with no active tos returns 404."""
+
+        nonce = Nonce.create_nonce().nonce
+
+        client = Client()
+
+        response = client.post(
+            "/ceramic-cache/tos/signed-message/XYZ/0x1",
+            json.dumps({"tos_type": "XYZ", "nonce": nonce, "signature": "0x1234"}),
+            content_type="application/json",
+            **{"HTTP_AUTHORIZATION": f"Bearer {sample_token}"},
+        )
+
+        assert response.status_code == 404
+        assert TosAcceptanceProof.objects.count() == 0

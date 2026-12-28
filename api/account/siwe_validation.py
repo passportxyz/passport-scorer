@@ -6,7 +6,7 @@ log = logging.getLogger(__name__)
 
 def validate_siwe_domain(domain: str | None, allowed_domains: list[str]) -> bool:
     """Validate SIWE message domain against allowlist. Case-insensitive."""
-    if not domain:
+    if not domain or not isinstance(domain, str):
         return False
     return domain.lower() in {d.lower() for d in allowed_domains}
 

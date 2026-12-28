@@ -138,3 +138,31 @@ class AccountTestCase(TestCase):
         # Refresh/access JWT created by django
         self.assertTrue("refresh" in data)
         self.assertTrue("access" in data)
+
+    def test_verify_with_missing_fields_returns_400(self):
+        """A message without chainId, issuedAt, nonce or address is a bad request"""
+        for field in ("chainId", "issuedAt", "nonce", "address"):
+            message = deepcopy(self.siwe_data)
+            del message[field]
+
+            response = c.post(
+                "/account/verify",
+                json.dumps({"message": message, "signature": "0x1234"}),
+                content_type="application/json",
+            )
+            self.assertEqual(400, response.status_code, field)
+
+    def test_verify_with_malformed_message_returns_400(self):
+        """A message SiweMessage cannot parse is a bad request"""
+        malformed = [
+            {k: v for k, v in self.siwe_data.items() if k != "uri"},
+            {**self.siwe_data, "chainId": "not-a-number"},
+            {**self.siwe_data, "domain": 123},
+        ]
+        for message in malformed:
+            response = c.post(
+                "/account/verify",
+                json.dumps({"message": message, "signature": "0x1234"}),
+                content_type="application/json",
+            )
+            self.assertEqual(400, response.status_code, message)

@@ -781,6 +781,7 @@ def tos_check_accepted(request, tos_type: str, address: str) -> tos.schema.TosAc
     response={
         200: tos.schema.TosToSign,
         400: ErrorMessageResponse,
+        404: ErrorMessageResponse,
     },
     summary="Get the tos message to sign",
 )
@@ -794,6 +795,7 @@ def get_tos_to_sign(request, tos_type: str, address: str) -> tos.schema.TosToSig
     response={
         200: None,
         400: ErrorMessageResponse,
+        404: ErrorMessageResponse,
     },
     summary="Accept the tos",
 )
