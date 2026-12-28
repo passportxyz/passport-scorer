@@ -1,6 +1,7 @@
 import random
 import string
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Dict, List, Optional, cast
 
 from django.conf import settings
@@ -13,6 +14,7 @@ from ninja_extra import NinjaExtraAPI, status
 from ninja_extra.exceptions import APIException
 from ninja_jwt.authentication import JWTAuth
 from ninja_jwt.schema import RefreshToken
+from pydantic import field_validator
 from siwe import SiweMessage, siwe
 
 import api_logging as logging
@@ -190,6 +192,16 @@ class CommunityApiSchema(Schema):
 
 @api.post("/verify", response=TokenObtainPairOutSchema)
 def submit_signed_challenge(request, payload: SiweVerifySubmit):
+    missing_fields = [
+        field
+        for field in ("address", "chainId", "issuedAt", "nonce")
+        if field not in payload.message
+    ]
+    if missing_fields:
+        raise FailedVerificationException(
+            detail=f"Message is missing: {', '.join(missing_fields)}"
+        )
+
     payload.message["chain_id"] = payload.message["chainId"]
     payload.message["issued_at"] = payload.message["issuedAt"]
     if "expirationTime" in payload.message:
@@ -223,7 +235,8 @@ def submit_signed_challenge(request, payload: SiweVerifySubmit):
         }
 
         message.verify(**verifyParams)
-    except siwe.VerificationError:
+    except (siwe.VerificationError, ValueError):
+        # ValueError covers a message SiweMessage cannot parse (wrong types, missing fields)
         raise FailedVerificationException()
 
     address_lower = payload.message["address"]
@@ -339,6 +352,24 @@ def health(request):
     return HttpResponse("Ok")
 
 
+def validate_threshold(threshold: Optional[float]) -> Optional[float]:
+    """Reject a threshold the scorer's threshold column cannot store."""
+    if threshold is None:
+        return threshold
+    field = BinaryWeightedScorer._meta.get_field("threshold")
+    limit = 10 ** (field.max_digits - field.decimal_places)
+    try:
+        # Round as the database will, so a value that rounds up to the limit is caught
+        stored = Decimal(str(threshold)).quantize(
+            Decimal(1).scaleb(-field.decimal_places), rounding=ROUND_HALF_UP
+        )
+    except InvalidOperation:
+        stored = None
+    if stored is None or not stored.is_finite() or abs(stored) >= limit:
+        raise ValueError(f"threshold must be a number between -{limit} and {limit}")
+    return threshold
+
+
 class CommunitiesPayload(Schema):
     name: str
     description: str
@@ -346,6 +377,11 @@ class CommunitiesPayload(Schema):
     rule: str = Rules.LIFO.value
     scorer: str
     threshold: float = None
+
+    @field_validator("threshold")
+    @classmethod
+    def threshold_fits(cls, value: Optional[float]) -> Optional[float]:
+        return validate_threshold(value)
 
 
 def create_community_for_account(
@@ -503,6 +539,11 @@ class CommunitiesPatchPayload(Schema):
     name: str = None
     description: str = None
     threshold: float = None
+
+    @field_validator("threshold")
+    @classmethod
+    def threshold_fits(cls, value: Optional[float]) -> Optional[float]:
+        return validate_threshold(value)
 
 
 @api.patch("/communities/{community_id}", auth=UIAuth())

@@ -609,3 +609,79 @@ class CommunityTestCase(TestCase):
         self.assertIsNotNone(scorer)
         self.assertTrue(hasattr(scorer, "threshold"))
         self.assertEqual(float(scorer.threshold), custom_threshold)
+
+    def test_create_community_with_out_of_range_threshold(self):
+        """A threshold the database cannot store is rejected, not a server error"""
+        client = Client()
+        for i, threshold in enumerate([100000, -100000, 99999.999999, 1e300]):
+            community_body = dict(**mock_community_body)
+            community_body["name"] = f"Out of range {i}"
+            community_body["threshold"] = threshold
+            response = client.post(
+                "/account/communities",
+                json.dumps(community_body),
+                content_type="application/json",
+                **{"HTTP_AUTHORIZATION": f"Bearer {self.access_token}"},
+            )
+            self.assertEqual(response.status_code, 422, threshold)
+        self.assertEqual(Community.objects.count(), 0)
+
+    def test_create_community_with_largest_threshold(self):
+        """The largest threshold the database can store is accepted"""
+        client = Client()
+        community_body = dict(**mock_community_body)
+        community_body["threshold"] = 99999.99999
+        response = client.post(
+            "/account/communities",
+            json.dumps(community_body),
+            content_type="application/json",
+            **{"HTTP_AUTHORIZATION": f"Bearer {self.access_token}"},
+        )
+        self.assertEqual(response.status_code, 200)
+        scorer = Community.objects.get(name=mock_community_body["name"]).get_scorer()
+        self.assertEqual(float(scorer.threshold), 99999.99999)
+
+    def test_patch_community_with_out_of_range_threshold(self):
+        """PATCHing a threshold the database cannot store is rejected"""
+        client = Client()
+        community_response = client.post(
+            "/account/communities",
+            json.dumps(mock_community_body),
+            content_type="application/json",
+            **{"HTTP_AUTHORIZATION": f"Bearer {self.access_token}"},
+        )
+        self.assertEqual(community_response.status_code, 200)
+        community = Community.objects.get(name=mock_community_body["name"])
+        old_threshold = community.get_scorer().threshold
+
+        for threshold in [100000, 12345678901, 1e300]:
+            response = client.patch(
+                f"/account/communities/{community.pk}",
+                json.dumps({"threshold": threshold}),
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {self.access_token}",
+            )
+            self.assertEqual(response.status_code, 422, threshold)
+
+        self.assertEqual(community.get_scorer().threshold, old_threshold)
+
+    def test_patch_community_with_non_finite_threshold(self):
+        """NaN and Infinity thresholds are rejected"""
+        client = Client()
+        community_response = client.post(
+            "/account/communities",
+            json.dumps(mock_community_body),
+            content_type="application/json",
+            **{"HTTP_AUTHORIZATION": f"Bearer {self.access_token}"},
+        )
+        self.assertEqual(community_response.status_code, 200)
+        community = Community.objects.get(name=mock_community_body["name"])
+
+        for raw in ["NaN", "Infinity", "-Infinity"]:
+            response = client.patch(
+                f"/account/communities/{community.pk}",
+                '{"threshold": %s}' % raw,
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {self.access_token}",
+            )
+            self.assertEqual(response.status_code, 422, raw)
